@@ -1,0 +1,559 @@
+/* ==========================================================================
+   JARVIS MODULAR LIQUID GLASS & BUBBLE UI THEME
+   Standalone file: Remove the <link> & <script> tags in index.html to revert
+   Supports Automatic System Light Mode & Dark Mode
+   ========================================================================== */
+
+:root,
+html[data-theme="light"] {
+  --lg-bg-top: #fdf8f5;
+  --lg-bg-mid: #f7ede8;
+  --lg-bg-bottom: #f2e5de;
+  --lg-ambient-1: rgba(236, 72, 153, 0.11);
+  --lg-ambient-2: rgba(168, 85, 247, 0.10);
+  --lg-ambient-3: rgba(251, 146, 60, 0.09);
+
+  --lg-glass-bg: rgba(255, 255, 255, 0.62);
+  --lg-glass-bg-strong: rgba(255, 255, 255, 0.78);
+  --lg-glass-bg-subtle: rgba(255, 255, 255, 0.46);
+  --lg-glass-border: rgba(255, 255, 255, 0.88);
+  --lg-glass-border-outer: rgba(214, 195, 190, 0.48);
+  --lg-glass-shadow: 0 12px 32px rgba(140, 105, 95, 0.10), 0 2px 6px rgba(140, 105, 95, 0.06);
+  --lg-glass-inset: inset 0 1.5px 2px rgba(255, 255, 255, 0.92), inset 0 -1px 2px rgba(210, 180, 175, 0.22);
+
+  --lg-text-primary: #1f1a1c;
+  --lg-text-secondary: #6e6268;
+  --lg-text-muted: #968990;
+
+  --lg-accent-primary: #d94668;
+  --lg-accent-secondary: #8b5cf6;
+  --lg-accent-warm: #ea580c;
+  --lg-accent-active: #10b981;
+
+  --lg-user-bubble-bg: rgba(217, 70, 104, 0.12);
+  --lg-user-bubble-border: rgba(217, 70, 104, 0.28);
+  --lg-jarvis-bubble-bg: rgba(255, 255, 255, 0.76);
+  --lg-jarvis-bubble-border: rgba(255, 255, 255, 0.92);
+
+  --lg-orb-shell-bg: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.85) 0%, rgba(250, 232, 240, 0.42) 48%, rgba(226, 200, 235, 0.28) 78%, rgba(255, 255, 255, 0.65) 100%);
+  --lg-orb-rim-shadow: 0 20px 50px rgba(217, 70, 104, 0.15), 0 4px 16px rgba(139, 92, 246, 0.12), inset 0 2px 6px rgba(255, 255, 255, 0.95), inset 0 -4px 12px rgba(192, 132, 252, 0.28);
+  --lg-orb-ring-border: rgba(192, 132, 252, 0.42);
+
+  --lg-mic-shell-bg: linear-gradient(145deg, rgba(235, 238, 245, 0.92), rgba(208, 213, 224, 0.85));
+  --lg-mic-shell-border: rgba(255, 255, 255, 0.95);
+  --lg-mic-icon-color: #7c8594;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --lg-bg-top: #0b0e14;
+    --lg-bg-mid: #101520;
+    --lg-bg-bottom: #0d111a;
+    --lg-ambient-1: rgba(56, 189, 248, 0.12);
+    --lg-ambient-2: rgba(168, 85, 247, 0.12);
+    --lg-ambient-3: rgba(236, 72, 153, 0.08);
+
+    --lg-glass-bg: rgba(24, 30, 44, 0.56);
+    --lg-glass-bg-strong: rgba(30, 38, 56, 0.72);
+    --lg-glass-bg-subtle: rgba(20, 25, 38, 0.44);
+    --lg-glass-border: rgba(255, 255, 255, 0.16);
+    --lg-glass-border-outer: rgba(255, 255, 255, 0.08);
+    --lg-glass-shadow: 0 14px 36px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.28);
+    --lg-glass-inset: inset 0 1px 1.5px rgba(255, 255, 255, 0.22), inset 0 -1px 2px rgba(0, 0, 0, 0.35);
+
+    --lg-text-primary: #f3f5f8;
+    --lg-text-secondary: #9ba6b8;
+    --lg-text-muted: #6c778a;
+
+    --lg-accent-primary: #38bdf8;
+    --lg-accent-secondary: #a855f7;
+    --lg-accent-warm: #fb7185;
+    --lg-accent-active: #34d399;
+
+    --lg-user-bubble-bg: rgba(56, 189, 248, 0.16);
+    --lg-user-bubble-border: rgba(56, 189, 248, 0.32);
+    --lg-jarvis-bubble-bg: rgba(30, 37, 54, 0.68);
+    --lg-jarvis-bubble-border: rgba(255, 255, 255, 0.14);
+
+    --lg-orb-shell-bg: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.20) 0%, rgba(56, 189, 248, 0.10) 45%, rgba(168, 85, 247, 0.16) 78%, rgba(255, 255, 255, 0.22) 100%);
+    --lg-orb-rim-shadow: 0 20px 55px rgba(56, 189, 248, 0.18), 0 4px 20px rgba(168, 85, 247, 0.18), inset 0 2px 5px rgba(255, 255, 255, 0.35), inset 0 -4px 12px rgba(56, 189, 248, 0.22);
+    --lg-orb-ring-border: rgba(148, 163, 184, 0.28);
+
+    --lg-mic-shell-bg: linear-gradient(145deg, rgba(45, 55, 76, 0.88), rgba(25, 32, 48, 0.92));
+    --lg-mic-shell-border: rgba(255, 255, 255, 0.24);
+    --lg-mic-icon-color: #e2e8f0;
+  }
+}
+
+html[data-theme="dark"] {
+  --lg-bg-top: #0b0e14;
+  --lg-bg-mid: #101520;
+  --lg-bg-bottom: #0d111a;
+  --lg-ambient-1: rgba(56, 189, 248, 0.12);
+  --lg-ambient-2: rgba(168, 85, 247, 0.12);
+  --lg-ambient-3: rgba(236, 72, 153, 0.08);
+
+  --lg-glass-bg: rgba(24, 30, 44, 0.56);
+  --lg-glass-bg-strong: rgba(30, 38, 56, 0.72);
+  --lg-glass-bg-subtle: rgba(20, 25, 38, 0.44);
+  --lg-glass-border: rgba(255, 255, 255, 0.16);
+  --lg-glass-border-outer: rgba(255, 255, 255, 0.08);
+  --lg-glass-shadow: 0 14px 36px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.28);
+  --lg-glass-inset: inset 0 1px 1.5px rgba(255, 255, 255, 0.22), inset 0 -1px 2px rgba(0, 0, 0, 0.35);
+
+  --lg-text-primary: #f3f5f8;
+  --lg-text-secondary: #9ba6b8;
+  --lg-text-muted: #6c778a;
+
+  --lg-accent-primary: #38bdf8;
+  --lg-accent-secondary: #a855f7;
+  --lg-accent-warm: #fb7185;
+  --lg-accent-active: #34d399;
+
+  --lg-user-bubble-bg: rgba(56, 189, 248, 0.16);
+  --lg-user-bubble-border: rgba(56, 189, 248, 0.32);
+  --lg-jarvis-bubble-bg: rgba(30, 37, 54, 0.68);
+  --lg-jarvis-bubble-border: rgba(255, 255, 255, 0.14);
+
+  --lg-orb-shell-bg: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.20) 0%, rgba(56, 189, 248, 0.10) 45%, rgba(168, 85, 247, 0.16) 78%, rgba(255, 255, 255, 0.22) 100%);
+  --lg-orb-rim-shadow: 0 20px 55px rgba(56, 189, 248, 0.18), 0 4px 20px rgba(168, 85, 247, 0.18), inset 0 2px 5px rgba(255, 255, 255, 0.35), inset 0 -4px 12px rgba(56, 189, 248, 0.22);
+  --lg-orb-ring-border: rgba(148, 163, 184, 0.28);
+
+  --lg-mic-shell-bg: linear-gradient(145deg, rgba(45, 55, 76, 0.88), rgba(25, 32, 48, 0.92));
+  --lg-mic-shell-border: rgba(255, 255, 255, 0.24);
+  --lg-mic-icon-color: #e2e8f0;
+}
+
+/* ---- Plain, Clean Typography & Smooth Liquid Glass Canvas ---- */
+html, body.hud {
+  background: linear-gradient(165deg, var(--lg-bg-top) 0%, var(--lg-bg-mid) 52%, var(--lg-bg-bottom) 100%) !important;
+  color: var(--lg-text-primary) !important;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+  letter-spacing: -0.01em !important;
+  transition: background 0.35s ease, color 0.35s ease;
+}
+
+/* Soft ambient liquid background blobs instead of dark sci-fi grid */
+#shader-canvas {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+.hud-container > .fixed.inset-0.pointer-events-none {
+  background:
+    radial-gradient(circle at 50% 34%, var(--lg-ambient-1) 0%, transparent 58%),
+    radial-gradient(circle at 82% 20%, var(--lg-ambient-2) 0%, transparent 50%),
+    radial-gradient(circle at 18% 72%, var(--lg-ambient-3) 0%, transparent 55%) !important;
+}
+.hud-container > .fixed.inset-0.pointer-events-none > div {
+  display: none !important;
+}
+
+/* ---- Top Header Rearrangement (Screenshot-inspired Clean Layout) ---- */
+#app-header {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+#app-header > div {
+  border-bottom: none !important;
+  padding-top: 6px;
+}
+/* Hide sci-fi corner ticks */
+#app-header > div > .border-l,
+#app-header > div > .border-r {
+  display: none !important;
+}
+#app-header > div > .h-\[76px\] {
+  height: 82px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  padding: 0 20px !important;
+  position: relative !important;
+}
+
+/* Left Bubble Button (#core-mark-btn) */
+#core-mark-btn {
+  width: 48px !important;
+  height: 48px !important;
+  border-radius: 16px !important;
+  background: var(--lg-glass-bg-strong) !important;
+  backdrop-filter: blur(20px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(180%) !important;
+  border: 1px solid var(--lg-glass-border) !important;
+  box-shadow: var(--lg-glass-shadow), var(--lg-glass-inset) !important;
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+#core-mark-btn:active {
+  transform: scale(0.93) !important;
+}
+#core-mark-btn > svg {
+  display: none !important;
+}
+#core-mark-btn > div {
+  width: 100% !important;
+  height: 100% !important;
+  background: transparent !important;
+  clip-path: none !important;
+}
+#core-mark-icon {
+  width: 21px !important;
+  height: 21px !important;
+  color: var(--lg-text-primary) !important;
+}
+
+/* Center Title & Live Status Subtitle */
+#app-header .flex-col.justify-center.min-w-0 {
+  position: absolute !important;
+  left: 72px !important;
+  right: 122px !important;
+  align-items: center !important;
+  text-align: center !important;
+  pointer-events: none;
+}
+#brand-name {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-size: 25px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.025em !important;
+  color: var(--lg-text-primary) !important;
+  line-height: 1.15 !important;
+}
+#app-header .flex-col.justify-center.min-w-0 > span:nth-child(2) {
+  color: var(--lg-text-secondary) !important;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-size: 12.5px !important;
+  font-weight: 500 !important;
+  margin-top: 2px !important;
+  justify-content: center !important;
+}
+#status-dot,
+#status-dot-ping {
+  background-color: var(--lg-accent-primary) !important;
+}
+
+/* Right Telemetry, Theme Toggle & Settings Bubble Buttons */
+#app-header .border-l.border-outline-variant\/40 {
+  border-left: none !important;
+  padding-left: 0 !important;
+  gap: 8px !important;
+}
+/* Subtle floating time & uplink pill in top area */
+#app-header .flex-col.items-end.gap-1 {
+  display: none !important;
+}
+
+.lg-theme-toggle-btn,
+#settings-trigger-btn {
+  width: 46px !important;
+  height: 46px !important;
+  border-radius: 16px !important;
+  background: var(--lg-glass-bg-strong) !important;
+  backdrop-filter: blur(20px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(180%) !important;
+  border: 1px solid var(--lg-glass-border) !important;
+  box-shadow: var(--lg-glass-shadow), var(--lg-glass-inset) !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), background 0.25s ease !important;
+}
+.lg-theme-toggle-btn:active,
+#settings-trigger-btn:active {
+  transform: scale(0.92) !important;
+}
+#settings-trigger-btn > span {
+  display: none !important;
+}
+.lg-theme-toggle-btn > svg,
+#settings-trigger-btn > svg {
+  color: var(--lg-text-primary) !important;
+  width: 20px !important;
+  height: 20px !important;
+}
+
+/* ---- Main Content Spacing ---- */
+.hud-main {
+  padding-top: 86px !important;
+  padding-bottom: 112px !important;
+}
+
+/* ---- Central 3D Particle Bubble Orb (#arc-reactor & #orb-core) ---- */
+#arc-reactor {
+  width: 268px !important;
+  height: 268px !important;
+  margin-top: 4px !important;
+  margin-bottom: 14px !important;
+  border-radius: 9999px !important;
+  position: relative !important;
+}
+
+/* Hide old sci-fi spinning SVG ticks & squares; keep clean liquid bubble rings */
+#arc-reactor > svg,
+#arc-reactor > div:not(.lg-orb-ring-decor) {
+  display: none !important;
+}
+
+#orb-core {
+  width: 244px !important;
+  height: 244px !important;
+  border-radius: 9999px !important;
+  background: var(--lg-orb-shell-bg) !important;
+  backdrop-filter: blur(16px) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(160%) !important;
+  border: 1.5px solid var(--lg-glass-border) !important;
+  box-shadow: var(--lg-orb-rim-shadow) !important;
+  overflow: hidden !important;
+  position: relative !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+/* Outer iridescent bubble rim around #orb-core */
+#arc-reactor::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--lg-orb-ring-border);
+  box-shadow: inset 0 2px 8px rgba(255, 255, 255, 0.55), 0 8px 30px var(--lg-ambient-1);
+  pointer-events: none;
+}
+
+/* Specular top-left glass reflection on the bubble */
+#orb-core::after {
+  content: "";
+  position: absolute;
+  top: 6%;
+  left: 14%;
+  width: 52%;
+  height: 24%;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0.0) 100%);
+  transform: rotate(-14deg);
+  pointer-events: none;
+  z-index: 4;
+}
+
+#orb-glow,
+#orb-inner,
+#orb-outline {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.lg-particle-orb-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* ---- Status Pill Below Orb (Synced with existing status/power state) ---- */
+.lg-orb-status-pill-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 12px;
+  width: 100%;
+}
+.lg-orb-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 20px;
+  border-radius: 9999px;
+  background: var(--lg-glass-bg-strong);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid var(--lg-glass-border);
+  box-shadow: var(--lg-glass-shadow), var(--lg-glass-inset);
+  color: var(--lg-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.2s ease;
+}
+.lg-orb-status-pill:active {
+  transform: scale(0.96);
+}
+.lg-orb-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--lg-text-muted);
+  transition: background 0.25s ease, box-shadow 0.25s ease;
+}
+.lg-orb-status-pill[data-online="true"] .lg-orb-status-dot {
+  background: var(--lg-accent-primary);
+  box-shadow: 0 0 8px var(--lg-accent-primary);
+}
+.lg-orb-status-sub {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--lg-text-muted);
+}
+
+/* ---- Conversation Log Liquid Glass Bubble Card ---- */
+.hud-main .w-full.flex.flex-col.gap-2.mt-2 {
+  margin-top: 2px !important;
+}
+.hud-main .w-full.flex.flex-col.gap-2.mt-2 > .flex.items-center.justify-between span {
+  color: var(--lg-text-secondary) !important;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.04em !important;
+}
+
+/* Outer wrapper of #chat-log */
+.hud-main .relative.rounded-2xl.overflow-hidden {
+  border-radius: 24px !important;
+  border: 1px solid var(--lg-glass-border) !important;
+  box-shadow: var(--lg-glass-shadow) !important;
+  background: var(--lg-glass-bg) !important;
+  backdrop-filter: blur(24px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(180%) !important;
+}
+/* Hide sci-fi corner ticks on chat log */
+.hud-main .relative.rounded-2xl.overflow-hidden > .border-l,
+.hud-main .relative.rounded-2xl.overflow-hidden > .border-r {
+  display: none !important;
+}
+
+#chat-log {
+  background: transparent !important;
+  box-shadow: var(--lg-glass-inset) !important;
+  border-radius: 24px !important;
+  padding: 14px !important;
+  max-height: 26vh !important;
+  min-height: 132px !important;
+}
+
+/* Chat row avatars & text bubbles */
+#chat-log .chat-row > div:first-child {
+  background: var(--lg-glass-bg-strong) !important;
+  border: 1px solid var(--lg-glass-border) !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06) !important;
+}
+#chat-log .chat-row > div:first-child svg {
+  color: var(--lg-accent-primary) !important;
+}
+#chat-log .chat-row span {
+  color: var(--lg-text-secondary) !important;
+  font-family: 'Inter', sans-serif !important;
+  font-weight: 500 !important;
+}
+#chat-log .chat-bubble {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-size: 13.5px !important;
+  font-weight: 400 !important;
+  line-height: 1.45 !important;
+  color: var(--lg-text-primary) !important;
+  border-radius: 18px !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04) !important;
+}
+#chat-log .chat-row.self-start .chat-bubble {
+  background: var(--lg-jarvis-bubble-bg) !important;
+  border: 1px solid var(--lg-jarvis-bubble-border) !important;
+  border-top-left-radius: 6px !important;
+}
+#chat-log .chat-row.self-end .chat-bubble {
+  background: var(--lg-user-bubble-bg) !important;
+  border: 1px solid var(--lg-user-bubble-border) !important;
+  border-top-right-radius: 6px !important;
+}
+
+/* ---- Bottom Liquid Glass Dock (Existing Controls Only) ---- */
+.hud-container > .fixed.bottom-0 {
+  padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)) !important;
+}
+.hud-container > .fixed.bottom-0 > .max-w-md > .w-full.flex.items-center.justify-between {
+  background: var(--lg-glass-bg-strong) !important;
+  backdrop-filter: blur(26px) saturate(190%) !important;
+  -webkit-backdrop-filter: blur(26px) saturate(190%) !important;
+  border: 1px solid var(--lg-glass-border) !important;
+  box-shadow: var(--lg-glass-shadow), var(--lg-glass-inset) !important;
+  border-radius: 32px !important;
+  padding: 8px 14px !important;
+  display: grid !important;
+  grid-template-columns: 1fr 1fr auto 1fr !important;
+  align-items: center !important;
+  gap: 6px !important;
+}
+
+/* Style Power, Vision, and History buttons as clean Liquid Glass Dock items */
+#power-toggle-btn,
+#screen-share-btn,
+#history-btn {
+  background: var(--lg-glass-bg-subtle) !important;
+  border: 1px solid var(--lg-glass-border) !important;
+  box-shadow: var(--lg-glass-inset) !important;
+  border-radius: 20px !important;
+  padding: 8px 10px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 3px !important;
+  min-height: 54px !important;
+  transition: transform 0.16s ease, background 0.2s ease !important;
+}
+#power-toggle-btn:active,
+#screen-share-btn:active,
+#history-btn:active {
+  transform: scale(0.94) !important;
+}
+
+#power-toggle-btn svg,
+#screen-share-btn svg,
+#history-btn svg {
+  width: 20px !important;
+  height: 20px !important;
+  color: var(--lg-accent-primary) !important;
+}
+
+#power-status-text,
+#screen-share-text,
+#history-btn span {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.01em !important;
+  text-transform: none !important;
+  color: var(--lg-text-primary) !important;
+}
+
+/* Raised Central Liquid Bubble Mic Button */
+#mic-trigger-btn {
+  width: 64px !important;
+  height: 64px !important;
+  border-radius: 9999px !important;
+  background: var(--lg-mic-shell-bg) !important;
+  border: 2px solid var(--lg-mic-shell-border) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16), inset 0 2px 4px rgba(255, 255, 255, 0.85) !important;
+  margin-top: -18px !important;
+}
+#mic-ping,
+#mic-trigger-btn ~ div {
+  opacity: 0.25 !important;
+}
+#mic-inner-disc {
+  width: 52px !important;
+  height: 52px !important;
+  border-radius: 9999px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+#mic-icon {
+  color: var(--lg-mic-icon-color) !important;
+}
+body.hud[data-state="listening"] #mic-icon {
+  color: var(--lg-accent-primary) !important;
+}

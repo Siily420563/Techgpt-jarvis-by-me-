@@ -1,0 +1,218 @@
+/* ==========================================================================
+   JARVIS SETTINGS — MODULAR LIQUID GLASS & BUBBLE UI THEME
+   Standalone file: Remove the <link> tag in settings.html to revert
+   Supports Automatic System Light Mode & Dark Mode with Plain Typography
+   ========================================================================== */
+
+:root,
+html[data-theme="light"] {
+  --bg: #faf5f2;
+  --panel: rgba(255, 255, 255, 0.66);
+  --line: rgba(215, 198, 194, 0.45);
+  --line-bright: rgba(255, 255, 255, 0.88);
+  --cyan: #d94668;
+  --cyan-dim: rgba(217, 70, 104, 0.35);
+  --violet: #8b5cf6;
+  --green: #059669;
+  --amber: #d97706;
+  --red: #e11d48;
+  --ink: #1f1a1c;
+  --ink-dim: #5e5358;
+  --ink-faint: #8c7f85;
+  --sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --mono: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+
+  --lg-set-bg-grad: linear-gradient(165deg, #fdf8f5 0%, #f6ece7 52%, #f1e4dc 100%);
+  --lg-set-card-bg: rgba(255, 255, 255, 0.68);
+  --lg-set-card-border: rgba(255, 255, 255, 0.90);
+  --lg-set-card-shadow: 0 12px 30px rgba(140, 105, 95, 0.09), inset 0 1.5px 2px rgba(255, 255, 255, 0.92);
+  --lg-set-input-bg: rgba(255, 255, 255, 0.82);
+  --lg-set-input-border: rgba(210, 192, 188, 0.65);
+  --lg-set-header-bg: rgba(253, 248, 245, 0.78);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0b0e14;
+    --panel: rgba(24, 30, 44, 0.62);
+    --line: rgba(255, 255, 255, 0.08);
+    --line-bright: rgba(255, 255, 255, 0.16);
+    --cyan: #38bdf8;
+    --cyan-dim: rgba(56, 189, 248, 0.35);
+    --violet: #a855f7;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --red: #fb7185;
+    --ink: #f3f5f8;
+    --ink-dim: #9ba6b8;
+    --ink-faint: #6c778a;
+    --sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --mono: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+
+    --lg-set-bg-grad: linear-gradient(165deg, #0b0e14 0%, #101520 55%, #0d111a 100%);
+    --lg-set-card-bg: rgba(24, 30, 44, 0.58);
+    --lg-set-card-border: rgba(255, 255, 255, 0.15);
+    --lg-set-card-shadow: 0 14px 34px rgba(0, 0, 0, 0.42), inset 0 1px 1.5px rgba(255, 255, 255, 0.18);
+    --lg-set-input-bg: rgba(15, 20, 32, 0.72);
+    --lg-set-input-border: rgba(255, 255, 255, 0.16);
+    --lg-set-header-bg: rgba(11, 14, 20, 0.76);
+  }
+}
+
+html[data-theme="dark"] {
+  --bg: #0b0e14;
+  --panel: rgba(24, 30, 44, 0.62);
+  --line: rgba(255, 255, 255, 0.08);
+  --line-bright: rgba(255, 255, 255, 0.16);
+  --cyan: #38bdf8;
+  --cyan-dim: rgba(56, 189, 248, 0.35);
+  --violet: #a855f7;
+  --green: #34d399;
+  --amber: #fbbf24;
+  --red: #fb7185;
+  --ink: #f3f5f8;
+  --ink-dim: #9ba6b8;
+  --ink-faint: #6c778a;
+  --sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --mono: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+
+  --lg-set-bg-grad: linear-gradient(165deg, #0b0e14 0%, #101520 55%, #0d111a 100%);
+  --lg-set-card-bg: rgba(24, 30, 44, 0.58);
+  --lg-set-card-border: rgba(255, 255, 255, 0.15);
+  --lg-set-card-shadow: 0 14px 34px rgba(0, 0, 0, 0.42), inset 0 1px 1.5px rgba(255, 255, 255, 0.18);
+  --lg-set-input-bg: rgba(15, 20, 32, 0.72);
+  --lg-set-input-border: rgba(255, 255, 255, 0.16);
+  --lg-set-header-bg: rgba(11, 14, 20, 0.76);
+}
+
+body {
+  background: var(--lg-set-bg-grad) !important;
+  color: var(--ink) !important;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  letter-spacing: -0.01em !important;
+}
+body::before {
+  display: none !important;
+}
+
+header {
+  background: var(--lg-set-header-bg) !important;
+  backdrop-filter: blur(20px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(180%) !important;
+  border-radius: 0 0 20px 20px;
+  padding: 10px 6px 14px !important;
+}
+header h1 {
+  font-family: var(--sans) !important;
+  font-size: 1.25rem !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.02em !important;
+  text-shadow: none !important;
+  color: var(--ink) !important;
+}
+.icon-btn {
+  width: 42px !important;
+  height: 42px !important;
+  border-radius: 14px !important;
+  background: var(--lg-set-card-bg) !important;
+  border: 1px solid var(--lg-set-card-border) !important;
+  box-shadow: var(--lg-set-card-shadow) !important;
+  color: var(--ink) !important;
+}
+.save-link {
+  font-family: var(--sans) !important;
+  letter-spacing: 0.02em !important;
+  text-shadow: none !important;
+  background: var(--lg-set-card-bg) !important;
+  border: 1px solid var(--lg-set-card-border) !important;
+  box-shadow: var(--lg-set-card-shadow) !important;
+  border-radius: 14px !important;
+  padding: 9px 16px !important;
+  color: var(--cyan) !important;
+}
+
+.section-head h2 {
+  font-family: var(--sans) !important;
+  font-size: 1.05rem !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.01em !important;
+  text-shadow: none !important;
+  color: var(--ink) !important;
+}
+.sec-ic {
+  border-radius: 12px !important;
+  background: var(--lg-set-card-bg) !important;
+  border: 1px solid var(--lg-set-card-border) !important;
+  box-shadow: var(--lg-set-card-shadow) !important;
+}
+
+.panel {
+  background: var(--lg-set-card-bg) !important;
+  backdrop-filter: blur(22px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(180%) !important;
+  border: 1px solid var(--lg-set-card-border) !important;
+  border-left: 1px solid var(--lg-set-card-border) !important;
+  border-radius: 24px !important;
+  box-shadow: var(--lg-set-card-shadow) !important;
+  padding: 18px !important;
+}
+
+.field-label {
+  font-family: var(--sans) !important;
+  font-size: 0.76rem !important;
+  letter-spacing: 0.02em !important;
+  font-weight: 600 !important;
+  color: var(--ink-dim) !important;
+}
+
+select.hud-select,
+input.hud-input {
+  background: var(--lg-set-input-bg) !important;
+  border: 1px solid var(--lg-set-input-border) !important;
+  color: var(--ink) !important;
+  font-family: var(--sans) !important;
+  border-radius: 16px !important;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.04) !important;
+}
+select.hud-select option {
+  background: var(--bg) !important;
+  color: var(--ink) !important;
+}
+
+.btn {
+  border-radius: 16px !important;
+  font-family: var(--sans) !important;
+  letter-spacing: 0.01em !important;
+  background: var(--lg-set-input-bg) !important;
+  border: 1px solid var(--lg-set-card-border) !important;
+  color: var(--ink) !important;
+}
+.btn-solid {
+  background: var(--cyan) !important;
+  color: #ffffff !important;
+  border-color: transparent !important;
+}
+
+.voice-pill {
+  background: var(--lg-set-input-bg) !important;
+  border: 1px solid var(--lg-set-input-border) !important;
+  color: var(--ink-dim) !important;
+  font-family: var(--sans) !important;
+}
+.voice-pill.active {
+  background: var(--cyan) !important;
+  color: #ffffff !important;
+  box-shadow: 0 6px 16px var(--cyan-dim) !important;
+}
+
+html[data-theme="light"] .persona-card {
+  background: rgba(14, 25, 38, 0.94) !important;
+  border: 1.5px solid rgba(56, 189, 248, 0.28) !important;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.16) !important;
+}
+html[data-theme="light"] .persona-card.active {
+  background: linear-gradient(145deg, rgba(12, 36, 48, 0.97), rgba(7, 22, 30, 0.97)) !important;
+  border: 2px solid #1ff0d1 !important;
+  box-shadow: 0 0 22px rgba(31, 240, 209, 0.32), 0 10px 24px rgba(15, 23, 42, 0.22) !important;
+}
+

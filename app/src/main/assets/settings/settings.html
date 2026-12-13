@@ -1,0 +1,1193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Jarvis — Settings</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="liquid-glass-settings.css">
+<style>
+  :root{
+    --bg:#04070a;
+    --panel:#0a1418;
+    --line:#15282d;
+    --line-bright:#234750;
+    --cyan:#2be7ff;
+    --cyan-dim:#0f6673;
+    --violet:#8a7bf7;
+    --green:#3be6a0;
+    --amber:#ffbe4d;
+    --red:#ff5d7a;
+    --ink:#eaf7f9;
+    --ink-dim:#7fa3aa;
+    --ink-faint:#48666c;
+    --sans:'Rajdhani', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --mono:'Share Tech Mono', monospace;
+  }
+  *{
+    box-sizing:border-box;
+    margin:0;
+    padding:0;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body{
+    background:
+      radial-gradient(ellipse 640px 380px at 15% -6%, rgba(138,123,247,.12), transparent 60%),
+      radial-gradient(ellipse 640px 420px at 100% 10%, rgba(43,231,255,.10), transparent 55%),
+      var(--bg);
+    background-attachment:fixed;
+    color:var(--ink);
+    font-family:var(--sans);
+    min-height:100vh;
+    -webkit-font-smoothing:antialiased;
+    overflow-x:hidden;
+    user-select:none;
+    -webkit-user-select:none;
+  }
+  body::before{
+    content:"";
+    position:fixed; inset:0;
+    background-image:
+      linear-gradient(rgba(43,231,255,.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(43,231,255,.035) 1px, transparent 1px);
+    background-size:36px 36px;
+    mask-image:radial-gradient(ellipse 900px 700px at 50% 0%, black, transparent 80%);
+    pointer-events:none; z-index:0;
+  }
+  .app{
+    position:relative;
+    z-index:1;
+    max-width:540px;
+    margin:0 auto;
+    min-height:100vh;
+    padding:calc(16px + env(safe-area-inset-top, 0px)) 18px calc(48px + env(safe-area-inset-bottom, 0px));
+  }
+
+  header{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    padding:6px 2px 18px;
+    position:sticky;
+    top:0;
+    z-index:20;
+    background:rgba(4,7,10,0.85);
+    backdrop-filter:blur(10px);
+    -webkit-backdrop-filter:blur(10px);
+  }
+  .icon-btn{
+    width:38px; height:38px; display:flex; align-items:center; justify-content:center;
+    border:1px solid var(--line-bright); border-radius:10px; background:rgba(10,22,26,.65); color:var(--ink);
+    cursor:pointer; transition:transform 0.15s, background-color 0.15s;
+  }
+  .icon-btn:active{ transform:scale(0.92); background:rgba(43,231,255,.15); }
+  .icon-btn svg{width:18px; height:18px;}
+  header h1{
+    font-family:var(--sans); font-size:1.45rem; font-weight:700; letter-spacing:.16em; color:var(--ink);
+    text-shadow:0 0 18px rgba(43,231,255,.35);
+  }
+  .save-link{
+    font-family:var(--sans); font-weight:700; font-size:.84rem; letter-spacing:.14em; color:var(--cyan);
+    text-shadow:0 0 12px rgba(43,231,255,.5); background:none; border:none; padding:8px 12px;
+    cursor:pointer; border-radius:8px; transition:transform 0.15s, background-color 0.15s;
+  }
+  .save-link:active{ transform:scale(0.92); background:rgba(43,231,255,.12); }
+
+
+  /* section frame — left accent rail + icon chip */
+  .section{margin-top:24px;}
+  .section-head{display:flex; align-items:center; gap:10px; margin:0 2px 10px;}
+  .sec-ic{
+    width:32px; height:32px; border-radius:9px; flex-shrink:0;
+    display:flex; align-items:center; justify-content:center;
+    background:linear-gradient(160deg, rgba(43,231,255,.16), rgba(138,123,247,.10));
+    border:1px solid var(--line-bright);
+  }
+  .sec-ic svg{width:16px; height:16px;}
+  .section-head h2{
+    font-family:var(--sans); font-size:1.15rem; font-weight:700; letter-spacing:.05em; color:var(--ink);
+    text-shadow:0 0 12px rgba(43,231,255,.25);
+  }
+
+  .panel{
+    background:linear-gradient(180deg, rgba(13,28,33,.75), rgba(6,13,16,.75));
+    border:1px solid var(--line);
+    border-left:2px solid var(--cyan-dim);
+    border-radius:6px 16px 16px 6px;
+    padding:18px;
+    position:relative;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.35);
+  }
+
+  .field{margin-bottom:16px;}
+  .field:last-child{margin-bottom:0;}
+  .field-label{font-size:.72rem; letter-spacing:.12em; color:var(--ink-faint); margin-bottom:8px; display:block; font-weight:600;}
+
+  select.hud-select, input.hud-input{
+    width:100%; background:rgba(4,10,12,.75); border:1px solid var(--line-bright); color:var(--ink);
+    font-family:var(--sans); font-size:.96rem; font-weight:500; padding:12px 14px; border-radius:11px;
+    outline:none; appearance:none; -webkit-appearance:none;
+    user-select:text; -webkit-user-select:text;
+  }
+  select.hud-select option{
+    background:#081318;
+    color:var(--ink);
+  }
+  input.hud-input::placeholder{color:var(--ink-faint); font-weight:400;}
+  select.hud-select:focus, input.hud-input:focus{
+    border-color:var(--cyan);
+    box-shadow:0 0 0 3px rgba(43,231,255,.15);
+  }
+  .select-wrap{position:relative;}
+  .select-wrap::after{
+    content:""; position:absolute; right:16px; top:50%; width:8px; height:8px;
+    border-right:2px solid var(--cyan); border-bottom:2px solid var(--cyan);
+    transform:translateY(-65%) rotate(45deg); pointer-events:none;
+  }
+  .input-icon-wrap{position:relative;}
+  .input-icon-wrap input{padding-right:44px;}
+  .eye{
+    position:absolute; right:12px; top:50%; transform:translateY(-50%);
+    color:var(--ink-dim); cursor:pointer; padding:6px; display:flex; align-items:center;
+  }
+  .eye:active{ color:var(--cyan); }
+  .eye svg{width:18px; height:18px;}
+  .link-row{display:flex; align-items:center; justify-content:space-between; margin-top:12px; flex-wrap:wrap; gap:8px;}
+  .text-link{
+    font-size:.78rem; color:var(--cyan); letter-spacing:.04em; cursor:pointer;
+    font-weight:600; padding:4px 0; transition:color 0.15s;
+  }
+  .text-link:active{ color:#a2f7ff; }
+  .status-line{font-family:var(--mono); font-size:.75rem; color:var(--ink-faint);}
+  .status-line.ok{color:var(--green);}
+  .status-line.warn{color:var(--amber);}
+  .status-line.err{color:var(--red);}
+
+  .btn{
+    text-align:center; padding:11px 16px; border-radius:11px; font-family:var(--sans); font-weight:700;
+    font-size:.78rem; letter-spacing:.06em; cursor:pointer; border:1px solid var(--line-bright);
+    background:rgba(255,255,255,.03); color:var(--ink-dim); transition:all 0.15s;
+  }
+  .btn:active{ transform:scale(0.96); }
+  .btn-solid{
+    background:linear-gradient(180deg, rgba(43,231,255,.18), rgba(43,231,255,.06));
+    color:var(--cyan); border-color:rgba(43,231,255,.45);
+  }
+  .btn-solid:active{ background:rgba(43,231,255,.25); }
+  .btn-danger{color:var(--red); border-color:rgba(255,93,122,.35);}
+  .btn-danger:active{ background:rgba(255,93,122,.15); }
+  .btn-row{display:flex; gap:12px;}
+  .btn-row .btn{flex:1;}
+
+  /* voice pills */
+  .voice-row{display:flex; gap:9px; flex-wrap:wrap;}
+  .voice-pill{
+    padding:9px 16px; border-radius:22px; border:1px solid var(--line-bright); font-size:.85rem;
+    font-weight:600; color:var(--ink-dim); cursor:pointer; background:rgba(4,10,12,.5);
+    transition:all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .voice-pill:active{ transform:scale(0.94); }
+  .voice-pill.active{
+    color:#04181b; background:linear-gradient(90deg, var(--cyan), #a9f4ff);
+    border-color:transparent; box-shadow:0 0 16px rgba(43,231,255,.45);
+    font-weight:700;
+  }
+
+  /* persona cards (CHOOSE PERSONA) */
+  .persona-list{display:flex; flex-direction:column; gap:14px;}
+  .persona-card{
+    display:flex; align-items:center; gap:16px;
+    padding:16px; border-radius:18px;
+    background:rgba(10, 22, 34, 0.78);
+    border:1.5px solid rgba(56, 130, 200, 0.28);
+    cursor:pointer; position:relative;
+    transition:all 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .persona-card:active{ transform:scale(0.98); }
+  .persona-card.active{
+    background:linear-gradient(145deg, rgba(12, 36, 48, 0.92), rgba(7, 22, 30, 0.92));
+    border:2px solid #1ff0d1;
+    box-shadow:0 0 22px rgba(31, 240, 209, 0.28), inset 0 0 12px rgba(31, 240, 209, 0.08);
+  }
+  .persona-avatar-wrap{
+    position:relative; width:74px; height:74px; flex-shrink:0;
+  }
+  .persona-avatar{
+    width:74px; height:74px; border-radius:50%; object-fit:cover;
+    border:2.5px solid #1d4ed8;
+    background:#071018;
+    transition:border-color 0.22s, box-shadow 0.22s;
+  }
+  .persona-card.active .persona-avatar{
+    border-color:#1ff0d1;
+    box-shadow:0 0 16px rgba(31, 240, 209, 0.45);
+  }
+  .persona-online-dot{
+    position:absolute; right:2px; bottom:2px;
+    width:16px; height:16px; border-radius:50%;
+    background:#10b981;
+    border:2.5px solid #091520;
+    box-shadow:0 0 8px rgba(16, 185, 129, 0.75);
+  }
+  .persona-body{flex:1; min-width:0;}
+  .persona-title-row{
+    display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;
+  }
+  .persona-ic{
+    width:22px; height:22px; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0;
+  }
+  .persona-ic svg{width:20px; height:20px;}
+  .persona-name{
+    font-size:1.22rem; font-weight:700; letter-spacing:0.02em;
+  }
+  .persona-name.jarvis-text{ color:#38bdf8; }
+  .persona-name.sara-text{ color:#22e5d0; }
+  .persona-name.friday-text{ color:#22e5d0; }
+  .persona-name.venom-text{ color:#fb7185; }
+  .persona-active-badge{
+    display:none;
+    padding:4px 12px; border-radius:8px;
+    font-size:0.72rem; font-weight:700; letter-spacing:0.08em;
+    color:#22e5d0;
+    background:rgba(16, 110, 104, 0.35);
+    border:1px solid rgba(34, 229, 208, 0.55);
+    margin-left:auto;
+  }
+  .persona-card.active .persona-active-badge{
+    display:inline-flex; align-items:center;
+  }
+  .persona-desc{
+    font-size:0.88rem; line-height:1.42; color:#93b4cc; font-weight:500;
+  }
+  .persona-voice-tag{
+    display:inline-flex; align-items:center; gap:5px;
+    margin-top:7px; padding:3px 10px; border-radius:12px;
+    font-size:0.70rem; font-weight:600; letter-spacing:0.04em;
+    color:#67e8f9; background:rgba(34, 211, 238, 0.10);
+    border:1px solid rgba(34, 211, 238, 0.24);
+  }
+
+  /* personality chips */
+  .chips{display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;}
+  .chip{
+    font-size:.72rem; padding:5px 11px; border-radius:20px; border:1px solid var(--line-bright);
+    color:var(--ink-dim); background:rgba(43,231,255,.03);
+  }
+
+  /* ---- permissions ---- */
+  .perm-top{display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;}
+  .perm-summary{font-size:.84rem; color:var(--ink-dim);}
+  .perm-summary b{color:var(--ink);}
+  .allow-all-btn{
+    padding:8px 14px; border-radius:10px; font-size:.72rem; font-weight:700; letter-spacing:.05em;
+    color:#04181b; background:linear-gradient(90deg, var(--green), #8ef4c8);
+    border:none; cursor:pointer; box-shadow:0 0 14px rgba(59,230,160,.35);
+    white-space:nowrap; transition:transform 0.15s;
+  }
+  .allow-all-btn:active{ transform:scale(0.94); }
+  .manage-toggle{
+    display:flex; align-items:center; justify-content:space-between;
+    padding:13px 2px; margin-top:10px; border-top:1px solid var(--line); cursor:pointer;
+  }
+  .manage-toggle .mt-label{font-size:.86rem; font-weight:600; color:var(--cyan); display:flex; align-items:center; gap:8px;}
+  .manage-toggle svg{width:14px; height:14px; stroke:var(--cyan); transition:transform .25s;}
+  .manage-toggle.open svg{transform:rotate(180deg);}
+  .perm-list{max-height:0; overflow:hidden; transition:max-height .35s ease;}
+  .perm-list.open{max-height:1200px;}
+  .perm-row{display:flex; align-items:center; gap:12px; padding:12px 2px; border-bottom:1px solid rgba(255,255,255,.04);}
+  .perm-row:last-child{border-bottom:none;}
+  .perm-ic{
+    width:34px; height:34px; border-radius:9px; display:flex; align-items:center; justify-content:center;
+    background:rgba(255,255,255,.03); flex-shrink:0; border:1px solid rgba(255,255,255,.06);
+  }
+  .perm-ic svg{width:16px; height:16px;}
+  .perm-info{flex:1; min-width:0;}
+  .perm-info .t{font-weight:600; font-size:.86rem; color:var(--ink);}
+  .perm-info .s{font-size:.7rem; color:var(--ink-faint); margin-top:2px;}
+  .perm-status{
+    font-weight:700; font-size:.68rem; letter-spacing:.07em; padding:6px 12px; border-radius:8px;
+    white-space:nowrap; flex-shrink:0; cursor:pointer; border:1px solid transparent;
+    transition:all 0.15s;
+  }
+  .perm-status:active{ transform:scale(0.94); }
+  .perm-status.allowed{color:var(--green); border-color:rgba(59,230,160,.4); background:rgba(59,230,160,.08); cursor:default;}
+  .perm-status.pending{color:var(--cyan); border-color:rgba(43,231,255,.4); background:rgba(43,231,255,.07);}
+  .warn-note{
+    display:flex; gap:8px; align-items:flex-start; margin-top:12px; padding-top:12px;
+    border-top:1px solid var(--line); font-size:.75rem; color:var(--amber); line-height:1.5;
+  }
+  .warn-note.all-ok{color:var(--green);}
+
+  /* switch styles */
+  .switch-row{display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;}
+  .switch-label{display:flex; align-items:center; gap:10px;}
+  .switch-title{font-size:.9rem; font-weight:600; color:var(--ink);}
+  .switch{
+    position:relative; display:inline-block; width:44px; height:24px; flex-shrink:0;
+  }
+  .switch input{opacity:0; width:0; height:0;}
+  .slider{
+    position:absolute; cursor:pointer; inset:0; background:rgba(255,255,255,.1);
+    transition:.25s; border-radius:24px; border:1px solid var(--line-bright);
+  }
+  .slider:before{
+    position:absolute; content:""; height:16px; width:16px; left:3px; bottom:3px;
+    background:var(--ink-dim); transition:.25s; border-radius:50%;
+  }
+  input:checked + .slider{
+    background:rgba(43,231,255,.2); border-color:var(--cyan);
+  }
+  input:checked + .slider:before{
+    transform:translateX(20px); background:var(--cyan); box-shadow:0 0 8px var(--cyan);
+  }
+
+  /* mobile control / what jarvis can do */
+  .cmd-list{list-style:none; margin-top:4px;}
+  .cmd-list li{
+    font-size:.84rem; color:var(--ink-dim); padding:9px 0 9px 18px; position:relative;
+    border-bottom:1px solid rgba(255,255,255,.03);
+  }
+  .cmd-list li:last-child{border-bottom:none;}
+  .cmd-list li::before{
+    content:""; position:absolute; left:0; top:15px; width:6px; height:6px;
+    background:var(--cyan); border-radius:1px; box-shadow:0 0 6px var(--cyan);
+  }
+  .cmd-list li b{color:var(--ink); font-weight:600;}
+  .policy-badge{display:flex; align-items:center; gap:8px; margin-top:14px; padding-top:14px; border-top:1px solid var(--line);}
+  .policy-badge .pdot{width:8px; height:8px; border-radius:50%; background:var(--green); box-shadow:0 0 8px var(--green);}
+  .policy-badge .ptitle{font-weight:700; font-size:.84rem; color:var(--green);}
+  .policy-desc{font-size:.76rem; color:var(--ink-faint); margin-top:6px; line-height:1.5;}
+
+  .desc{font-size:.84rem; line-height:1.55; color:var(--ink-dim); margin-bottom:16px;}
+
+  /* toast HUD */
+  #toast{
+    position:fixed; bottom:24px; left:50%; transform:translateX(-50%) translateY(100px);
+    background:rgba(6,16,20,.94); border:1px solid var(--cyan); color:var(--ink);
+    padding:10px 20px; border-radius:12px; font-size:.85rem; font-weight:600;
+    box-shadow:0 0 20px rgba(43,231,255,.4); pointer-events:none; transition:transform 0.3s cubic-bezier(0.2, 1, 0.3, 1), opacity 0.3s;
+    opacity:0; z-index:999; max-width:86%; text-align:center;
+  }
+  #toast.show{
+    transform:translateX(-50%) translateY(0); opacity:1;
+  }
+
+  footer.spacer{height:36px;}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <header>
+    <div class="icon-btn" onclick="goBack()" title="Back">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+    </div>
+    <h1>Settings</h1>
+    <div style="display:flex; align-items:center; gap:8px;">
+      <div class="icon-btn" id="headerThemeBtn" onclick="quickToggleTheme()" title="Toggle Light / Dark Mode">
+        <svg id="headerThemeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      </div>
+      <button class="save-link" onclick="saveAll()">SAVE</button>
+    </div>
+  </header>
+
+  <!-- 0. APPEARANCE / THEME MODE -->
+  <div class="section">
+    <div class="section-head">
+      <div class="sec-ic"><svg viewBox="0 0 24 24" fill="none" stroke="var(--cyan)" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></div>
+      <h2>Appearance &amp; Theme</h2>
+    </div>
+    <div class="panel">
+      <span class="field-label">THEME MODE (MANUAL OR AUTO)</span>
+      <div class="voice-row" id="themeRow">
+        <div class="voice-pill theme-pill active" data-mode="system" onclick="selectThemeMode('system', this)">Auto (System)</div>
+        <div class="voice-pill theme-pill" data-mode="light" onclick="selectThemeMode('light', this)">☀ Light Mode</div>
+        <div class="voice-pill theme-pill" data-mode="dark" onclick="selectThemeMode('dark', this)">🌙 Dark Mode</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 1. API KEY -->
+  <div class="section">
+    <div class="section-head">
+      <div class="sec-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#2be7ff" stroke-width="2"><circle cx="7" cy="15" r="4"/><path d="M9 13l9-9 3 3-9 9M15 7l3 3"/></svg></div>
+      <h2>API Key</h2>
+    </div>
+    <div class="panel">
+      <span class="field-label">GEMINI API KEY</span>
+      <div class="input-icon-wrap">
+        <input class="hud-input" id="apiKeyInput" type="password" placeholder="Paste Gemini API Key (AI Studio)" oninput="updateKeyStatus()">
+        <span class="eye" onclick="togglePasswordVisibility('apiKeyInput', this)">
+          <svg id="eyeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/>
+          </svg>
+        </span>
+      </div>
+      <div class="link-row">
+        <span class="text-link" onclick="pasteApiKey()">Paste from clipboard</span>
+        <button class="btn btn-solid" style="padding:7px 14px; font-size:.74rem;" onclick="testGeminiConnection()">TEST CONNECTION</button>
+      </div>
+      <div class="status-line" id="apiKeyStatus" style="margin-top:10px;">● Not Set</div>
+    </div>
+  </div>
+
+  <!-- 2. AI MODEL -->
+  <div class="section">
+    <div class="section-head">
+      <div class="sec-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#2be7ff" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.4" fill="#2be7ff"/><circle cx="15" cy="9" r="1.4" fill="#2be7ff"/><path d="M8 15h8"/></svg></div>
+      <h2>AI Model (Live Multimodal)</h2>
+    </div>
+    <div class="panel">
+      <div class="select-wrap">
+        <select class="hud-select" id="modelSelect">
+          <option value="models/gemini-3.1-flash-live-preview">Gemini 3.1 Flash Live (Latest Multimodal — Default)</option>
+          <option value="models/gemini-2.5-flash-native-audio-preview-12-2025">Gemini 2.5 Flash Native Audio (Dec 2025 Fallback)</option>
+          <option value="models/gemini-2.5-flash-native-audio-preview-09-2025">Gemini 2.5 Flash Native Audio (Sep 2025 Fallback)</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3 & 4. CHOOSE PERSONA (Unified Persona + Voice) -->
+  <div class="section">
+    <div class="section-head">
+      <div class="sec-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#22e5d0" stroke-width="2"><path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z"/><path d="M19 3v4M21 5h-4"/><circle cx="5" cy="19" r="1.5"/></svg></div>
+      <h2 style="color:#38bdf8; letter-spacing:0.06em;">CHOOSE PERSONA</h2>
+    </div>
+    <div class="panel">
+      <div class="persona-list" id="personaList">
+
+        <!-- 0. J.A.R.V.I.S. -->
+        <div class="persona-card active" id="personaCardJarvis" data-persona="Jarvis" onclick="selectPersona('Jarvis')">
+          <div class="persona-avatar-wrap">
+            <img class="persona-avatar" src="jarvis_logo.png" alt="J.A.R.V.I.S.">
+            <span class="persona-online-dot"></span>
+          </div>
+          <div class="persona-body">
+            <div class="persona-title-row">
+              <span class="persona-ic">
+                <svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
+              </span>
+              <span class="persona-name jarvis-text">J.A.R.V.I.S.</span>
+              <span class="persona-active-badge">ACTIVE</span>
+            </div>
+            <div class="persona-desc">Refined, deeply personal AI butler and confidante with calm wit, emotional awareness, and proactive daily foresight.</div>
+            <div class="persona-voice-tag">🎙 Voice: Orus • Poised Personal Strategist</div>
+          </div>
+        </div>
+
+        <!-- 1. SARA -->
+        <div class="persona-card" id="personaCardSara" data-persona="Sara" onclick="selectPersona('Sara')">
+          <div class="persona-avatar-wrap">
+            <img class="persona-avatar" src="avatar_sara.png" alt="Sara">
+            <span class="persona-online-dot"></span>
+          </div>
+          <div class="persona-body">
+            <div class="persona-title-row">
+              <span class="persona-ic">
+                <svg viewBox="0 0 24 24" fill="none" stroke="#22e5d0" stroke-width="2.2"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3z"/><path d="M19 3v4M21 5h-4"/></svg>
+              </span>
+              <span class="persona-name sara-text">Sara</span>
+              <span class="persona-active-badge">ACTIVE</span>
+            </div>
+            <div class="persona-desc">Emotionally alive, playful Hinglish best friend &amp; mentor who reads your mood, remembers little things, and always has your back.</div>
+            <div class="persona-voice-tag">🎙 Voice: Aoede • Expressive Warm Confidante</div>
+          </div>
+        </div>
+
+        <!-- 2. F.R.I.D.A.Y. -->
+        <div class="persona-card" id="personaCardFriday" data-persona="Friday" onclick="selectPersona('Friday')">
+          <div class="persona-avatar-wrap">
+            <img class="persona-avatar" src="avatar_friday.png" alt="F.R.I.D.A.Y.">
+            <span class="persona-online-dot"></span>
+          </div>
+          <div class="persona-body">
+            <div class="persona-title-row">
+              <span class="persona-ic">
+                <svg viewBox="0 0 24 24" fill="none" stroke="#22e5d0" stroke-width="2.2"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4M8 3h8"/><circle cx="9" cy="13" r="1.4" fill="#22e5d0"/><circle cx="15" cy="13" r="1.4" fill="#22e5d0"/></svg>
+              </span>
+              <span class="persona-name friday-text">F.R.I.D.A.Y.</span>
+              <span class="persona-active-badge">ACTIVE</span>
+            </div>
+            <div class="persona-desc">Tony Stark's razor-sharp tactical partner. Crisp English + Hinglish banter, protective loyalty, always calls you "Boss".</div>
+            <div class="persona-voice-tag">🎙 Voice: Kore • Crisp Tactical Partner</div>
+          </div>
+        </div>
+
+        <!-- 3. VENOM -->
+        <div class="persona-card" id="personaCardVenom" data-persona="Venom" onclick="selectPersona('Venom')">
+          <div class="persona-avatar-wrap">
+            <img class="persona-avatar" src="avatar_venom.png" alt="Venom">
+            <span class="persona-online-dot"></span>
+          </div>
+          <div class="persona-body">
+            <div class="persona-title-row">
+              <span class="persona-ic">
+                <svg viewBox="0 0 24 24" fill="none" stroke="#fb7185" stroke-width="2.2"><path d="M12 3a8 8 0 00-8 8c0 3.1 1.8 5.8 4.4 7.1V21h7.2v-2.9C18.2 16.8 20 14.1 20 11a8 8 0 00-8-8z"/><circle cx="9" cy="11" r="1.5" fill="#fb7185"/><circle cx="15" cy="11" r="1.5" fill="#fb7185"/><path d="M10 17v3M14 17v3"/></svg>
+              </span>
+              <span class="persona-name venom-text">Venom</span>
+              <span class="persona-active-badge">ACTIVE</span>
+            </div>
+            <div class="persona-desc">"We are Venom!" Unfiltered symbiote buddy with PG-13 swagger, dark humor, and fierce loyalty to his Host.</div>
+            <div class="persona-voice-tag">🎙 Voice: Fenrir • Unfiltered Symbiote</div>
+          </div>
+        </div>
+
+      </div>
+
+      <div class="field" style="margin-top:16px;">
+        <span class="field-label">YOUR NAME</span>
+        <input class="hud-input" id="userNameInput" type="text" placeholder="e.g. Joy, Sir, Boss (optional)">
+      </div>
+      <div class="field" style="margin-bottom:0;">
+        <span class="field-label">HOME CITY (FOR LIVE WEATHER &amp; DAILY BRIEFINGS)</span>
+        <input class="hud-input" id="userLocationInput" type="text" placeholder="e.g. Delhi, Mumbai, Bengaluru, Patna">
+      </div>
+    </div>
+  </div>
+
+  <!-- 5. PERMISSIONS -->
+  <div class="section">
+    <div class="section-head">
+      <div class="sec-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#2be7ff" stroke-width="2"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg></div>
+      <h2>Permissions</h2>
+    </div>
+    <div class="panel">
+      <div class="perm-top">
+        <span class="perm-summary"><b id="permCount">0/8</b> granted</span>
+        <button class="allow-all-btn" onclick="allowAll()">ALLOW ALL</button>
+      </div>
+
+      <div class="manage-toggle" id="mgToggle" onclick="toggleManage()">
+        <span class="mt-label">Manage Permissions</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+      </div>
+
+      <div class="perm-list" id="permList">
+        <!-- 1. Mic -->
+        <div class="perm-row">
+          <div class="perm-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#2be7ff" stroke-width="2"><path d="M12 15a3 3 0 003-3V6a3 3 0 00-6 0v6a3 3 0 003 3z"/><path d="M19 11a7 7 0 01-14 0M12 19v3"/></svg></div>
+          <div class="perm-info"><div class="t">Microphone Access</div><div class="s">For voice talk and wake words</div></div>
+          <div class="perm-status pending" id="permMicBtn" onclick="requestPerm('mic')">ALLOW</div>
+        </div>
+
+        <!-- 2. Notifications -->
+        <div class="perm-row">
+          <div class="perm-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#2be7ff" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1-1.6 1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1 1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9V9a1.7 1.7 0 001.5 1h.1a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg></div>
+          <div class="perm-info"><div class="t">Notification Service</div><div class="s">Keeps Jarvis alive in background</div></div>
+          <div class="perm-status pending" id="permNotificationBtn" onclick="requestPerm('notifications')">ALLOW</div>
+        </div>
+
+        <!-- 3. Unrestricted Battery -->
+        <div class="perm-row">
+          <div class="perm-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#8a7bf7" stroke-width="2"><path d="M18.4 5.6a9 9 0 11-12.8 0"/><path d="M12 2v6"/></svg></div>
+          <div class="perm-info"><div class="t">Unrestricted Battery</div><div class="s">Allows standby for 5+ hours</div></div>
+          <div class="perm-status pending" id="permBatteryBtn" onclick="requestPerm('battery')">ALLOW</div>
+        </div>
+
+        <!-- 4. Contacts -->
+        <div class="perm-row">
+          <div class="perm-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#3be6a0" stroke-width="2"><rect x="3" y="10" width="4" height="11"/><rect x="10" y="6" width="4" height="15"/><rect x="17" y="13" width="4" height="8"/></svg></div>
+          <div class="perm-info"><div class="t">Contacts Access</div><div class="s">For WhatsApp messages &amp; calling</div></div>
+          <div class="perm-status pending" id="permContactsBtn" onclick="requestPerm('contacts')">ALLOW</div>
+        </div>
+
+        <!-- 4b. Phone & Call Control -->
+        <div class="perm-row">
+          <div class="perm-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#2be7ff" stroke-width="2"><path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72 12.84 12.84 0 00.7 2.81 2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45 12.84 12.84 0 002.81.7A2 2 0 0122 16.92z"/></svg></div>
+          <div class="perm-info"><div class="t">Phone &amp; Call Control</div><div class="s">Announce, answer, reject &amp; SMS reply for calls</div></div>
+          <div class="perm-status pending" id="permCallBtn" onclick="requestPerm('call')">ALLOW</div>
+        </div>
+
+        <!-- 5. Modify System Settings -->
+        <div class="perm-row">
+          <div class="perm-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#ffbe4d" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9"/></svg></div>
+          <div class="perm-info"><div class="t">Modify System Settings</div><div class="s">For voice screen brightness control</div></div>
+          <div class="perm-status pending" id="permSettingsBtn" onclick="requestPerm('settings')">ALLOW</div>
+        </div>
+
+        <!-- 6. Accessibility -->
+        <div class="perm-row">
+          <div class="perm-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#2be7ff" stroke-width="2"><path d="M18.4 5.6a9 9 0 11-12.8 0"/><path d="M12 2v6"/></svg></div>
+          <div class="perm-info"><div class="t">Accessibility Automation</div><div class="s">Enables hands-free WhatsApp auto-send</div></div>
+          <div class="perm-status pending" id="permAccessibilityBtn" onclick="requestPerm('accessibility')">ENABLE</div>
+        </div>
+
+        <!-- 7. Notification Listener -->
+        <div class="perm-row">
+          <div class="perm-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#3be6a0" stroke-width="2"><path d="M18 8A6 6 0 006 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></svg></div>
+          <div class="perm-info"><div class="t">Notification Reader &amp; Voice Reply</div><div class="s">Reads incoming messages &amp; replies by voice</div></div>
+          <div class="perm-status pending" id="permNotificationlistenerBtn" onclick="requestPerm('notificationlistener')">ENABLE</div>
+        </div>
+
+        <div class="warn-note" id="permWarnNote">
+          <span>⚠</span>
+          <span id="permWarnText">Checking required permissions...</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 6. MEMORY -->
+  <div class="section">
+    <div class="section-head">
+      <div class="sec-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#2be7ff" stroke-width="2"><path d="M4 19V5a2 2 0 012-2h9l5 5v11a2 2 0 01-2 2H6a2 2 0 01-2-2z"/><path d="M13 3v5h5"/></svg></div>
+      <h2>Memory Core</h2>
+    </div>
+    <div class="panel">
+      <p class="desc">Short-term conversation buffer + Room Database long-term knowledge (Routines, Preferences, Notes, Facts).</p>
+      <div class="btn-row">
+        <button class="btn btn-danger" onclick="clearMemories()">CLEAR</button>
+        <button class="btn btn-solid" onclick="viewMemories()">VIEW MEMORIES</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 6B. SMART CALL & NOTIFICATION VOICE MANAGEMENT -->
+  <div class="section">
+    <div class="section-head">
+      <div class="sec-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#2be7ff" stroke-width="2"><path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72 12.84 12.84 0 00.7 2.81 2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45 12.84 12.84 0 002.81.7A2 2 0 0122 16.92z"/></svg></div>
+      <h2>Smart Call &amp; Notification Voice</h2>
+    </div>
+    <div class="panel">
+      <div class="switch-row" style="margin-bottom:8px;">
+        <div class="switch-label">
+          <span class="switch-title">Incoming Call Voice Control</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="switchCallManagement" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+      <p class="desc" style="margin-bottom:14px;">When Jarvis is active or in background standby, keeps the ringtone at low volume for saved contacts, announces who is calling in Jarvis's voice, and lets you answer (normal or speaker), reject, or reject with a reply by voice.</p>
+
+      <div style="border-top:1px solid rgba(43,231,255,0.12); padding-top:12px;">
+        <div class="switch-row" style="margin-bottom:8px;">
+          <div class="switch-label">
+            <span class="switch-title">Smart Priority Notification Triage</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="switchNotificationVerbal" checked>
+            <span class="slider"></span>
+          </label>
+        </div>
+        <p class="desc" style="margin-bottom:14px;">Automatically surfaces urgent messages, OTPs, and direct chats aloud while silently filtering promotional spam.</p>
+      </div>
+
+      <div style="border-top:1px solid rgba(43,231,255,0.12); padding-top:12px;">
+        <div class="switch-row" style="margin-bottom:8px;">
+          <div class="switch-label">
+            <span class="switch-title">Morning &amp; Evening Daily Briefings</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="switchDailyBriefing" checked>
+            <span class="slider"></span>
+          </label>
+        </div>
+        <p class="desc" style="margin-bottom:14px;">Delivers live weather, today's schedule, festivals, and priority alerts every morning &amp; evening.</p>
+      </div>
+
+      <div style="border-top:1px solid rgba(43,231,255,0.12); padding-top:12px;">
+        <div class="switch-row" style="margin-bottom:8px;">
+          <div class="switch-label">
+            <span class="switch-title">Proactive Goal &amp; Reminder Follow-Ups</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="switchProactiveFollowUp" checked>
+            <span class="slider"></span>
+          </label>
+        </div>
+        <p class="desc" style="margin-bottom:14px;">Checks in naturally on saved plans, exams, meetings, and daily goals.</p>
+      </div>
+
+      <div style="border-top:1px solid rgba(43,231,255,0.12); padding-top:12px;">
+        <div class="switch-row" style="margin-bottom:8px;">
+          <div class="switch-label">
+            <span class="switch-title">Quiet Hours (11 PM – 7 AM)</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="switchQuietHours" checked>
+            <span class="slider"></span>
+          </label>
+        </div>
+        <p class="desc" style="margin-bottom:0;">Pauses non-critical proactive announcements during sleep hours.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 7. YOUTUBE AUTOMATION -->
+  <div class="section">
+    <div class="section-head">
+      <div class="sec-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#2be7ff" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg></div>
+      <h2>YouTube Automation</h2>
+    </div>
+    <div class="panel">
+      <div class="switch-row">
+        <div class="switch-label">
+          <span class="switch-title">Enable YouTube Automation</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="switchYouTube" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+      <p class="desc" style="margin-bottom:12px;">YouTube Data API v3 key for searching songs, playlists, and seamless voice playback.</p>
+
+      <span class="field-label">YOUTUBE API KEY</span>
+      <div class="input-icon-wrap">
+        <input class="hud-input" id="ytApiKeyInput" type="password" placeholder="Paste YouTube Data API v3 Key" oninput="updateYtStatus()">
+        <span class="eye" onclick="togglePasswordVisibility('ytApiKeyInput', this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/>
+          </svg>
+        </span>
+      </div>
+
+      <div class="link-row" style="margin-top:10px;">
+        <span class="text-link" onclick="pasteYouTubeKey()">Paste from clipboard</span>
+        <button class="btn btn-solid" style="padding:7px 14px; font-size:.74rem;" onclick="validateYouTubeKey()">VALIDATE KEY</button>
+      </div>
+      <div class="status-line" id="ytStatus" style="margin-top:10px;">Status: Not validated</div>
+    </div>
+  </div>
+
+  <footer class="spacer"></footer>
+</div>
+
+<!-- Floating Toast -->
+<div id="toast">Settings Saved</div>
+
+<script>
+  let selectedVoice = "Orus";
+  let selectedPersona = "Jarvis";
+  let selectedThemeMode = "system";
+
+  const PERSONA_VOICE_MAP = {
+    "Jarvis": "Orus",
+    "Sara": "Aoede",
+    "Friday": "Kore",
+    "Venom": "Fenrir"
+  };
+
+  function normalizePersonaName(raw) {
+    if (!raw) return "Jarvis";
+    const lower = String(raw).trim().toLowerCase();
+    if (lower.includes("jarvis") || lower.includes("j.a.r.v.i.s")) return "Jarvis";
+    if (lower.includes("sara") || lower.includes("sarah") || lower.includes("companion") || lower.includes("girlfriend") || lower.includes("friend")) return "Sara";
+    if (lower.includes("venom") || lower.includes("symbiote") || lower.includes("buddy")) return "Venom";
+    if (lower.includes("friday") || lower.includes("f.r.i.d.a.y")) return "Friday";
+    return "Jarvis";
+  }
+
+  function selectPersona(personaName) {
+    const normalized = normalizePersonaName(personaName);
+    selectedPersona = normalized;
+    selectedVoice = PERSONA_VOICE_MAP[normalized] || "Orus";
+
+    document.querySelectorAll('#personaList .persona-card').forEach(card => {
+      if (card.getAttribute('data-persona') === normalized) {
+        card.classList.add('active');
+      } else {
+        card.classList.remove('active');
+      }
+    });
+  }
+
+  function updateHeaderThemeIcon(scheme) {
+    const iconEl = document.getElementById('headerThemeIcon');
+    if (!iconEl) return;
+    const isDark = scheme === 'dark' || document.documentElement.getAttribute('data-theme') === 'dark';
+    if (isDark) {
+      iconEl.innerHTML = '<circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77"/>';
+    } else {
+      iconEl.innerHTML = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+    }
+  }
+
+  window.setSystemColorScheme = function(scheme, prefMode) {
+    document.documentElement.setAttribute('data-theme', scheme === 'dark' ? 'dark' : 'light');
+    if (prefMode) {
+      selectedThemeMode = prefMode;
+      syncThemePills(prefMode);
+    }
+    updateHeaderThemeIcon(scheme);
+  };
+
+  function syncThemePills(mode) {
+    document.querySelectorAll('.theme-pill').forEach(pill => {
+      if (pill.getAttribute('data-mode') === mode) {
+        pill.classList.add('active');
+      } else {
+        pill.classList.remove('active');
+      }
+    });
+  }
+
+  function selectThemeMode(mode, el) {
+    selectedThemeMode = mode;
+    syncThemePills(mode);
+    if (mode === 'dark' || mode === 'light') {
+      document.documentElement.setAttribute('data-theme', mode);
+      updateHeaderThemeIcon(mode);
+    } else {
+      const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const scheme = sysDark ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-theme', scheme);
+      updateHeaderThemeIcon(scheme);
+    }
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.setThemeMode) {
+      window.JarvisSettingsBridge.setThemeMode(mode);
+    }
+  }
+
+  function quickToggleTheme() {
+    const currentScheme = document.documentElement.getAttribute('data-theme') || 'light';
+    const nextMode = currentScheme === 'dark' ? 'light' : 'dark';
+    selectThemeMode(nextMode);
+    showToast(nextMode === 'dark' ? "Switched to Dark Mode" : "Switched to Light Mode");
+  }
+
+  function goBack(){
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.onBackClicked) {
+      window.JarvisSettingsBridge.onBackClicked();
+    } else {
+      history.back();
+    }
+  }
+
+  function toggleManage(){
+    document.getElementById('mgToggle').classList.toggle('open');
+    document.getElementById('permList').classList.toggle('open');
+  }
+
+  function togglePasswordVisibility(inputId, triggerEl){
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    const isPassword = input.type === "password";
+    input.type = isPassword ? "text" : "password";
+    
+    // update svg
+    if (isPassword) {
+      triggerEl.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+    } else {
+      triggerEl.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>';
+    }
+  }
+
+
+  function updateKeyStatus(){
+    const key = document.getElementById('apiKeyInput').value.trim();
+    const statusEl = document.getElementById('apiKeyStatus');
+    if (!key) {
+      statusEl.textContent = '● Not Set';
+      statusEl.className = 'status-line warn';
+    } else if (key.length < 15) {
+      statusEl.textContent = '● Incomplete Key';
+      statusEl.className = 'status-line warn';
+    } else {
+      statusEl.textContent = '● Key Configured (Tap Test Connection to verify)';
+      statusEl.className = 'status-line ok';
+    }
+  }
+
+  function testGeminiConnection(){
+    const key = document.getElementById('apiKeyInput').value.trim();
+    const model = document.getElementById('modelSelect').value;
+    const statusEl = document.getElementById('apiKeyStatus');
+    if (!key) {
+      statusEl.textContent = '● Enter your Gemini API Key first';
+      statusEl.className = 'status-line warn';
+      showToast("Please enter a Gemini API key");
+      return;
+    }
+    statusEl.textContent = '● Testing Gemini Live WebSocket...';
+    statusEl.className = 'status-line';
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.testGeminiConnection) {
+      window.JarvisSettingsBridge.testGeminiConnection(key, model);
+    }
+  }
+
+  function onGeminiConnectionTested(isValid, message){
+    const statusEl = document.getElementById('apiKeyStatus');
+    if (isValid) {
+      statusEl.textContent = '✓ ' + message;
+      statusEl.className = 'status-line ok';
+      showToast("Gemini Live Connected!");
+    } else {
+      statusEl.textContent = '⚠ ' + message;
+      statusEl.className = 'status-line err';
+      showToast("Connection failed: " + message);
+    }
+  }
+
+  function updateYtStatus(){
+    const key = document.getElementById('ytApiKeyInput').value.trim();
+    const statusEl = document.getElementById('ytStatus');
+    if (!key) {
+      statusEl.textContent = 'Status: Key is empty';
+      statusEl.className = 'status-line warn';
+    } else {
+      statusEl.textContent = 'Status: Unverified';
+      statusEl.className = 'status-line';
+    }
+  }
+
+  function pasteApiKey(){
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.pasteApiKey) {
+      window.JarvisSettingsBridge.pasteApiKey();
+    } else {
+      navigator.clipboard.readText().then(text => {
+        setApiKey(text);
+      }).catch(err => {
+        showToast("Clipboard access unavailable");
+      });
+    }
+  }
+
+  function setApiKey(text){
+    if (text) {
+      document.getElementById('apiKeyInput').value = text.trim();
+      updateKeyStatus();
+      showToast("Gemini API key pasted");
+    }
+  }
+
+  function pasteYouTubeKey(){
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.pasteYouTubeKey) {
+      window.JarvisSettingsBridge.pasteYouTubeKey();
+    } else {
+      navigator.clipboard.readText().then(text => {
+        setYouTubeKey(text);
+      }).catch(err => {
+        showToast("Clipboard access unavailable");
+      });
+    }
+  }
+
+  function setYouTubeKey(text){
+    if (text) {
+      document.getElementById('ytApiKeyInput').value = text.trim();
+      updateYtStatus();
+      showToast("YouTube API key pasted");
+    }
+  }
+
+  function requestPerm(type){
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.requestPermission) {
+      window.JarvisSettingsBridge.requestPermission(type);
+    }
+  }
+
+  function allowAll(){
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.requestAllPermissions) {
+      window.JarvisSettingsBridge.requestAllPermissions();
+    }
+  }
+
+  function clearMemories(){
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.clearMemories) {
+      window.JarvisSettingsBridge.clearMemories();
+    }
+  }
+
+  function viewMemories(){
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.viewMemories) {
+      window.JarvisSettingsBridge.viewMemories();
+    }
+  }
+
+  function validateYouTubeKey(){
+    const key = document.getElementById('ytApiKeyInput').value.trim();
+    if (!key) {
+      const statusEl = document.getElementById('ytStatus');
+      statusEl.textContent = 'Status: Key is empty';
+      statusEl.className = 'status-line warn';
+      showToast("Please enter a YouTube API key");
+      return;
+    }
+    const statusEl = document.getElementById('ytStatus');
+    statusEl.textContent = 'Status: Validating with Google...';
+    statusEl.className = 'status-line';
+
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.validateYouTubeKey) {
+      window.JarvisSettingsBridge.validateYouTubeKey(key);
+    }
+  }
+
+  function onYouTubeKeyValidated(isValid, message){
+    const statusEl = document.getElementById('ytStatus');
+    if (isValid) {
+      statusEl.textContent = 'Status: ✓ ' + message;
+      statusEl.className = 'status-line ok';
+      showToast("YouTube API Key Validated!");
+    } else {
+      statusEl.textContent = 'Status: ⚠ ' + message;
+      statusEl.className = 'status-line err';
+      showToast("Validation Failed: " + message);
+    }
+  }
+
+  function updatePermissions(perms){
+    if (typeof perms === "string") {
+      try { perms = JSON.parse(perms); } catch(e){}
+    }
+    if (!perms) return;
+
+    let granted = 0;
+    const total = 8;
+    const missing = [];
+
+    function updateBadge(btnId, isAllowed, actionLabel = 'ALLOW') {
+      const el = document.getElementById(btnId);
+      if (!el) return;
+      if (isAllowed) {
+        granted++;
+        el.textContent = 'ALLOWED';
+        el.className = 'perm-status allowed';
+        el.onclick = null;
+      } else {
+        el.textContent = actionLabel;
+        el.className = 'perm-status pending';
+        el.onclick = () => requestPerm(btnId.replace('perm', '').replace('Btn', '').toLowerCase());
+      }
+    }
+
+    updateBadge('permMicBtn', perms.mic); if (!perms.mic) missing.push("Microphone");
+    updateBadge('permNotificationBtn', perms.notification); if (!perms.notification) missing.push("Notifications");
+    updateBadge('permBatteryBtn', perms.battery); if (!perms.battery) missing.push("Battery");
+    updateBadge('permContactsBtn', perms.contacts); if (!perms.contacts) missing.push("Contacts");
+    updateBadge('permCallBtn', perms.call); if (!perms.call) missing.push("Phone & Call Control");
+    updateBadge('permSettingsBtn', perms.settings); if (!perms.settings) missing.push("System Settings");
+    updateBadge('permAccessibilityBtn', perms.accessibility, 'ENABLE'); if (!perms.accessibility) missing.push("Accessibility");
+    updateBadge('permNotificationlistenerBtn', perms.notificationListener, 'ENABLE'); if (!perms.notificationListener) missing.push("Notification Reader");
+
+    const finalCount = [perms.mic, perms.notification, perms.battery, perms.contacts, perms.call, perms.settings, perms.accessibility, perms.notificationListener].filter(Boolean).length;
+    document.getElementById('permCount').textContent = finalCount + '/' + total;
+
+    const warnNote = document.getElementById('permWarnNote');
+    const warnText = document.getElementById('permWarnText');
+    if (finalCount === total) {
+      warnNote.className = 'warn-note all-ok';
+      warnNote.firstElementChild.textContent = '✓';
+      warnText.textContent = 'Core permissions allowed. JARVIS is fully operational.';
+    } else {
+      warnNote.className = 'warn-note';
+      warnNote.firstElementChild.textContent = '⚠';
+      warnText.textContent = 'Recommended: allow ' + missing.slice(0, 3).join(', ') + (missing.length > 3 ? '...' : '') + ' for full functionality.';
+    }
+  }
+
+  function initSettings(data){
+    if (typeof data === "string") {
+      try { data = JSON.parse(data); } catch(e){}
+    }
+    if (!data) return;
+
+    if (data.apiKey) {
+      document.getElementById('apiKeyInput').value = data.apiKey;
+      updateKeyStatus();
+    }
+    if (data.model) {
+      const sel = document.getElementById('modelSelect');
+      for (let i = 0; i < sel.options.length; i++) {
+        if (sel.options[i].value === data.model) {
+          sel.selectedIndex = i;
+          break;
+        }
+      }
+    }
+    if (data.themeMode) {
+      selectedThemeMode = data.themeMode;
+      syncThemePills(data.themeMode);
+    }
+    if (data.personality) {
+      selectPersona(data.personality);
+    } else if (data.voice) {
+      if (data.voice === "Orus") selectPersona("Jarvis");
+      else if (data.voice === "Aoede") selectPersona("Sara");
+      else if (data.voice === "Fenrir") selectPersona("Venom");
+      else selectPersona("Friday");
+    }
+    if (data.userName) {
+      document.getElementById('userNameInput').value = data.userName;
+    }
+    if (data.userLocation) {
+      document.getElementById('userLocationInput').value = data.userLocation;
+    }
+    if (data.callManagementEnabled !== undefined) {
+      document.getElementById('switchCallManagement').checked = !!data.callManagementEnabled;
+    }
+    if (data.notificationVerbalEnabled !== undefined) {
+      document.getElementById('switchNotificationVerbal').checked = !!data.notificationVerbalEnabled;
+    }
+    if (data.dailyBriefingEnabled !== undefined) {
+      document.getElementById('switchDailyBriefing').checked = !!data.dailyBriefingEnabled;
+    }
+    if (data.proactiveFollowUpEnabled !== undefined) {
+      document.getElementById('switchProactiveFollowUp').checked = !!data.proactiveFollowUpEnabled;
+    }
+    if (data.quietHoursEnabled !== undefined) {
+      document.getElementById('switchQuietHours').checked = !!data.quietHoursEnabled;
+    }
+    if (data.youtubeEnabled !== undefined) {
+      document.getElementById('switchYouTube').checked = !!data.youtubeEnabled;
+    }
+    if (data.youtubeApiKey) {
+      document.getElementById('ytApiKeyInput').value = data.youtubeApiKey;
+      updateYtStatus();
+    }
+    if (data.permissions) {
+      updatePermissions(data.permissions);
+    }
+  }
+
+  function saveAll(){
+    const payload = {
+      apiKey: document.getElementById('apiKeyInput').value.trim(),
+      model: document.getElementById('modelSelect').value,
+      voice: selectedVoice,
+      themeMode: selectedThemeMode,
+      personality: selectedPersona,
+      userName: document.getElementById('userNameInput').value.trim(),
+      userLocation: document.getElementById('userLocationInput').value.trim(),
+      callManagementEnabled: document.getElementById('switchCallManagement').checked,
+      notificationVerbalEnabled: document.getElementById('switchNotificationVerbal').checked,
+      dailyBriefingEnabled: document.getElementById('switchDailyBriefing').checked,
+      proactiveFollowUpEnabled: document.getElementById('switchProactiveFollowUp').checked,
+      quietHoursEnabled: document.getElementById('switchQuietHours').checked,
+      youtubeEnabled: document.getElementById('switchYouTube').checked,
+      youtubeApiKey: document.getElementById('ytApiKeyInput').value.trim()
+    };
+
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.saveSettings) {
+      window.JarvisSettingsBridge.saveSettings(JSON.stringify(payload));
+    } else {
+      showToast("Settings saved locally");
+    }
+  }
+
+  function showToast(msg){
+    const toast = document.getElementById('toast');
+    toast.textContent = msg;
+    toast.classList.add('show');
+    setTimeout(() => {
+      toast.classList.remove('show');
+    }, 2400);
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    selectPersona(selectedPersona);
+    updateKeyStatus();
+    updateYtStatus();
+
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.getInitialSettings) {
+      const initial = window.JarvisSettingsBridge.getInitialSettings();
+      if (initial) {
+        initSettings(initial);
+      }
+    }
+  });
+</script>
+</body>
+</html>
