@@ -25,6 +25,7 @@ import com.jarvis.assistant.databinding.ActivitySettingsBinding
 import com.jarvis.assistant.ui.memory.MemoryActivity
 import com.jarvis.assistant.util.PermissionHelper
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 
 class SettingsActivity : AppCompatActivity() {
@@ -137,6 +138,15 @@ class SettingsActivity : AppCompatActivity() {
         val root = JSONObject().apply {
             put("apiKey", preferences.apiKey)
             put("model", preferences.aiModel)
+            put("customGatewayUrl", preferences.customGatewayUrl)
+            put("lastVerifiedModel", GeminiConstants.shortModelId(preferences.lastVerifiedModel))
+            put("lastPingMs", preferences.lastPingMs)
+            put("discoveredLiveModels", JSONArray().apply {
+                preferences.getDiscoveredLiveModels().forEach { put(GeminiConstants.shortModelId(it)) }
+            })
+            put("discoveredDeepBrainModels", JSONArray().apply {
+                preferences.getDiscoveredDeepBrainModels().forEach { put(GeminiConstants.shortModelId(it)) }
+            })
             put("voice", preferences.voice)
             put("personality", preferences.personality)
             put("userName", preferences.userName)
@@ -146,6 +156,7 @@ class SettingsActivity : AppCompatActivity() {
             put("notificationVerbalEnabled", preferences.isNotificationVerbalEnabled)
             put("dailyBriefingEnabled", preferences.isDailyBriefingEnabled)
             put("proactiveFollowUpEnabled", preferences.isProactiveFollowUpEnabled)
+            put("proactiveScreenVisionEnabled", preferences.isProactiveScreenVisionEnabled)
             put("quietHoursEnabled", preferences.isQuietHoursEnabled)
             put("youtubeEnabled", youTubePrefs.isYouTubeEnabled)
             put("youtubeApiKey", youTubePrefs.youtubeApiKey)
@@ -388,16 +399,50 @@ class SettingsActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun testGeminiConnection(key: String, model: String) {
+            testGeminiConnectionWithGateway(key, model, preferences.customGatewayUrl)
+        }
+
+        @JavascriptInterface
+        fun testGeminiConnectionWithGateway(key: String, model: String, customGatewayUrl: String) {
             lifecycleScope.launch {
-                val (isValid, msg) = com.jarvis.assistant.network.GeminiLiveWebSocket.testConnection(key, model)
-                if (isValid) {
+                val diag = com.jarvis.assistant.network.GeminiLiveWebSocket.testConnectionAndLatency(
+                    apiKey = key,
+                    selectedModelOrAuto = model,
+                    customGatewayUrl = customGatewayUrl
+                )
+                if (diag.liveVoiceModels.isNotEmpty()) {
+                    preferences.setDiscoveredLiveModels(diag.liveVoiceModels)
+                }
+                if (diag.deepBrainModels.isNotEmpty()) {
+                    preferences.setDiscoveredDeepBrainModels(diag.deepBrainModels)
+                }
+                if (diag.pingMs > 0) {
+                    preferences.lastPingMs = diag.pingMs.toInt()
+                }
+                if (diag.success) {
                     preferences.apiKey = key.trim()
                     preferences.aiModel = model
+                    preferences.customGatewayUrl = customGatewayUrl.trim()
+                    if (diag.activeModel.isNotBlank()) {
+                        preferences.lastVerifiedModel = diag.activeModel
+                    }
                 }
-                val quotedMsg = JSONObject.quote(msg)
+                val payload = JSONObject().apply {
+                    put("success", diag.success)
+                    put("activeModel", GeminiConstants.shortModelId(diag.activeModel))
+                    put("pingMs", diag.pingMs)
+                    put("liveVoiceModels", JSONArray().apply {
+                        diag.liveVoiceModels.forEach { put(GeminiConstants.shortModelId(it)) }
+                    })
+                    put("deepBrainModels", JSONArray().apply {
+                        diag.deepBrainModels.forEach { put(GeminiConstants.shortModelId(it)) }
+                    })
+                    put("message", diag.message)
+                }
+                val quotedPayload = JSONObject.quote(payload.toString())
                 binding.webViewSettings.post {
                     binding.webViewSettings.evaluateJavascript(
-                        "if(window.onGeminiConnectionTested){onGeminiConnectionTested($isValid, $quotedMsg);}",
+                        "if(window.onGeminiConnectionTestedJson){onGeminiConnectionTestedJson($quotedPayload);}",
                         null
                     )
                 }
@@ -409,7 +454,8 @@ class SettingsActivity : AppCompatActivity() {
             try {
                 val json = JSONObject(payloadJson)
                 val apiKey = json.optString("apiKey", "").trim()
-                val model = json.optString("model", GeminiConstants.DEFAULT_MODEL)
+                val model = json.optString("model", GeminiConstants.DEFAULT_ENGINE_MODE)
+                val customGatewayUrl = json.optString("customGatewayUrl", "").trim()
                 val rawPersonality = json.optString("personality", GeminiConstants.DEFAULT_PERSONA)
                 val normalizedPersona = GeminiConstants.normalizePersona(rawPersonality)
                 val voice = GeminiConstants.getVoiceForPersona(normalizedPersona)
@@ -420,18 +466,21 @@ class SettingsActivity : AppCompatActivity() {
                 val notificationVerbalEnabled = json.optBoolean("notificationVerbalEnabled", true)
                 val dailyBriefingEnabled = json.optBoolean("dailyBriefingEnabled", true)
                 val proactiveFollowUpEnabled = json.optBoolean("proactiveFollowUpEnabled", true)
+                val proactiveScreenVisionEnabled = json.optBoolean("proactiveScreenVisionEnabled", true)
                 val quietHoursEnabled = json.optBoolean("quietHoursEnabled", true)
                 val youtubeEnabled = json.optBoolean("youtubeEnabled", true)
                 val youtubeApiKey = json.optString("youtubeApiKey", "").trim()
 
                 val personaChanged = preferences.personality != normalizedPersona
                 val sessionConfigChanged = preferences.apiKey != apiKey ||
-                    preferences.aiModel != model ||
+                    preferences.aiModel != GeminiConstants.normalizeModelSelection(model) ||
+                    preferences.customGatewayUrl != customGatewayUrl ||
                     preferences.userName != userName ||
                     preferences.userLocation != userLocation
 
                 preferences.apiKey = apiKey
                 preferences.aiModel = model
+                preferences.customGatewayUrl = customGatewayUrl
                 preferences.personality = normalizedPersona
                 preferences.voice = voice
                 preferences.userName = userName
@@ -441,6 +490,7 @@ class SettingsActivity : AppCompatActivity() {
                 preferences.isNotificationVerbalEnabled = notificationVerbalEnabled
                 preferences.isDailyBriefingEnabled = dailyBriefingEnabled
                 preferences.isProactiveFollowUpEnabled = proactiveFollowUpEnabled
+                preferences.isProactiveScreenVisionEnabled = proactiveScreenVisionEnabled
                 preferences.isQuietHoursEnabled = quietHoursEnabled
                 JarvisApp.instance.callManager.refreshTelephonyListener()
 
@@ -459,7 +509,7 @@ class SettingsActivity : AppCompatActivity() {
                 runOnUiThread {
                     Toast.makeText(
                         this@SettingsActivity,
-                        "Settings saved (${GeminiConstants.getDisplayNameForPersona(normalizedPersona)} • $voice)",
+                        "Configuration saved (${GeminiConstants.getDisplayNameForPersona(normalizedPersona)} • $voice)",
                         Toast.LENGTH_SHORT
                     ).show()
                     finish()

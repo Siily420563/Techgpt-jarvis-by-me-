@@ -81,7 +81,8 @@ class VisualTaskOrchestrator(
         targetName: String,
         elementId: Int? = null,
         description: String? = null,
-        isToggle: Boolean = false
+        isToggle: Boolean = false,
+        longPress: Boolean = false
     ): TaskActionResult = withContext(Dispatchers.IO) {
         resetScrollCount()
         val service = JarvisAccessibilityService.instance
@@ -150,7 +151,11 @@ class VisualTaskOrchestrator(
                         )
                     }
                     val initialScrollChecked = targetAfterScroll.isChecked
-                    val clicked = service.performClickAtRectVerified(targetAfterScroll.bounds)
+                    val clicked = if (longPress) {
+                        service.performLongPressAtRectVerified(targetAfterScroll.bounds)
+                    } else {
+                        service.performClickAtRectVerified(targetAfterScroll.bounds)
+                    }
                     if (!clicked) {
                         return@withContext TaskActionResult(
                             success = false,
@@ -210,7 +215,11 @@ class VisualTaskOrchestrator(
         }
 
         val initialCheckedState = target.isChecked
-        val clickOk = service.performClickAtRectVerified(target.bounds)
+        val clickOk = if (longPress) {
+            service.performLongPressAtRectVerified(target.bounds)
+        } else {
+            service.performClickAtRectVerified(target.bounds)
+        }
 
         if (!clickOk) {
             return@withContext TaskActionResult(
@@ -440,6 +449,44 @@ class VisualTaskOrchestrator(
         val summary = groundingEngine.formatElementsSummary(elements, primaryRoot)
         Log.i(TAG, "Screen inspection generated:\n$summary")
         return@withContext summary
+    }
+
+    suspend fun handleGesture(
+        action: String,
+        x: Int,
+        y: Int,
+        endX: Int? = null,
+        endY: Int? = null,
+        durationMs: Long? = null
+    ): TaskActionResult = withContext(Dispatchers.IO) {
+        val service = JarvisAccessibilityService.instance
+            ?: return@withContext TaskActionResult(
+                success = false,
+                message = "Accessibility Service is not enabled. Please enable it in Settings."
+            )
+
+        val ok = service.performNormalizedGesture(
+            action = action,
+            normX = x,
+            normY = y,
+            normEndX = endX,
+            normEndY = endY,
+            durationMs = durationMs
+        )
+        if (!ok) {
+            return@withContext TaskActionResult(
+                success = false,
+                message = "Gesture '$action' at ($x, $y) was cancelled or rejected.",
+                currentStateSummary = captureCurrentStateSummary(service)
+            )
+        }
+        delay(450)
+        dispatchImmediateScreenFrame()
+        return@withContext TaskActionResult(
+            success = true,
+            message = "Performed '$action' gesture at ($x, $y).",
+            currentStateSummary = captureCurrentStateSummary(service)
+        )
     }
 
     private fun captureCurrentStateSummary(service: JarvisAccessibilityService): String {

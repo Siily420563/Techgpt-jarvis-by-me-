@@ -485,19 +485,22 @@ class JarvisConversationService : Service() {
 
     /**
      * Determines whether a video frame can be sent to Gemini Live.
-     * Video frames are streamed continuously during listening, thinking, and autonomous navigation
-     * so Gemini can visually inspect the screen in real-time.
-     * Video frames are paused ONLY while the assistant is speaking or playing audio to prevent client barge-in.
+     * Under Gemini Live's native full-duplex multimodal streaming architecture, video frames stream
+     * continuously even while the assistant speaks or listens so it can react proactively to live
+     * on-screen changes, alerts, or transitions.
      */
     fun canSendVideoFrame(): Boolean {
-        // 1. Never send video frames while assistant is speaking or hardware AudioTrack is playing audio.
-        // Sending client realtimeInput while the server is streaming audio causes server-side barge-in / truncation.
-        if (_conversationState.value == ConversationState.SPEAKING) return false
-        if (audioPlayer?.isPlaying() == true) return false
-
-        // 2. WebSocket must be connected and setup completed
         val ws = liveWebSocket ?: return false
         if (!ws.isSessionReady()) return false
+
+        val proactiveVision = try {
+            (application as JarvisApp).preferences.isProactiveScreenVisionEnabled
+        } catch (_: Exception) {
+            true
+        }
+        if (!proactiveVision && (_conversationState.value == ConversationState.SPEAKING || audioPlayer?.isPlaying() == true)) {
+            return false
+        }
 
         return true
     }
@@ -747,6 +750,24 @@ class JarvisConversationService : Service() {
                 isAccessibilityEnabled = com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.isRunning()
             )
 
+            val failoverChain = preferences.resolveOrderedFailoverModels()
+            val gatewayUrl = preferences.customGatewayUrl
+
+            // Non-blocking refresh of live /v1beta/models cache if stale (> 6 hours) so Auto-Best stays up to date
+            val cacheAgeMs = System.currentTimeMillis() - preferences.lastDiscoveryTimestampMs
+            if (preferences.getDiscoveredLiveModels().isEmpty() || cacheAgeMs > 6 * 60 * 60 * 1000L) {
+                serviceScope.launch(Dispatchers.IO) {
+                    val discovery = com.jarvis.assistant.network.LiveModelDiscoveryClient.discoverModels(apiKey, gatewayUrl)
+                    if (discovery.success && discovery.liveVoiceModels.isNotEmpty()) {
+                        preferences.setDiscoveredLiveModels(discovery.liveVoiceModels)
+                        if (discovery.deepBrainModels.isNotEmpty()) {
+                            preferences.setDiscoveredDeepBrainModels(discovery.deepBrainModels)
+                        }
+                        preferences.lastPingMs = discovery.latencyMs.toInt()
+                    }
+                }
+            }
+
             withContext(Dispatchers.Main) {
                 if (!isActive || !_isSessionOn.value) return@withContext
                 try {
@@ -757,7 +778,17 @@ class JarvisConversationService : Service() {
                     model = preferences.aiModel,
                     voiceName = activeVoice,
                     systemPrompt = systemPrompt,
+                    fallbackModels = failoverChain,
+                    customGatewayUrl = gatewayUrl,
                     listener = object : GeminiLiveWebSocket.Listener {
+                        override fun onActiveModelVerified(
+                            modelName: String,
+                            setupTier: GeminiLiveWebSocket.SetupTier
+                        ) {
+                            preferences.lastVerifiedModel = modelName
+                            Log.i("JarvisService", "Active Live Engine verified: $modelName (tier=$setupTier)")
+                        }
+
                         override fun onConnectionStateChanged(status: String) {
                             _connectionStatus.value = status
                             if (status == "LIVE") {
@@ -1355,14 +1386,15 @@ class JarvisConversationService : Service() {
                                             val targetName = args.optString("target_name", "")
                                             val elementId = if (args.has("element_id")) args.optInt("element_id") else null
                                             val isToggle = args.optBoolean("is_toggle", false)
+                                            val longPress = args.optBoolean("long_press", false)
                                             val desc = args.optString("description", "")
                                             val orchestrator = com.jarvis.assistant.vision.VisualTaskOrchestrator.getInstance()
-                                            val actionRes = orchestrator.handleClick(targetName, elementId, desc, isToggle)
+                                            val actionRes = orchestrator.handleClick(targetName, elementId, desc, isToggle, longPress)
                                             if (actionRes.success) {
                                                 app.taskContextStack.recordTaskStep(
                                                     toolName = "click_ui_element",
                                                     goalDescription = "",
-                                                    stepSummary = "Clicked '${targetName.ifBlank { desc }}'"
+                                                    stepSummary = "${if (longPress) "Long-pressed" else "Clicked"} '${targetName.ifBlank { desc }}'"
                                                 )
                                             }
                                             result.put("success", actionRes.success)
@@ -1372,6 +1404,34 @@ class JarvisConversationService : Service() {
                                             }
                                             if (actionRes.requiresUserConfirmation) {
                                                 result.put("requires_confirmation", true)
+                                            }
+                                        }
+                                    }
+
+                                    "perform_gesture" -> {
+                                        if (app.taskLearningManager.isTeaching.value) {
+                                            result.put("success", true)
+                                            result.put("message", "Teach Mode is active: Wait until user says 'Save kar lo'.")
+                                        } else {
+                                            val action = args.optString("action", "tap")
+                                            val x = args.optInt("x", 500)
+                                            val y = args.optInt("y", 500)
+                                            val endX = if (args.has("end_x")) args.optInt("end_x") else null
+                                            val endY = if (args.has("end_y")) args.optInt("end_y") else null
+                                            val durationMs = if (args.has("duration_ms")) args.optLong("duration_ms") else null
+                                            val orchestrator = com.jarvis.assistant.vision.VisualTaskOrchestrator.getInstance()
+                                            val actionRes = orchestrator.handleGesture(action, x, y, endX, endY, durationMs)
+                                            if (actionRes.success) {
+                                                app.taskContextStack.recordTaskStep(
+                                                    toolName = "perform_gesture",
+                                                    goalDescription = "",
+                                                    stepSummary = "Performed $action at ($x,$y)"
+                                                )
+                                            }
+                                            result.put("success", actionRes.success)
+                                            result.put("message", actionRes.message)
+                                            if (actionRes.currentStateSummary.isNotBlank()) {
+                                                result.put("current_screen_elements", actionRes.currentStateSummary)
                                             }
                                         }
                                     }
@@ -1869,7 +1929,7 @@ class JarvisConversationService : Service() {
         audioRecorder = AudioRecorder { chunk, amplitude, frequencyData ->
             if (!_isSessionOn.value) return@AudioRecorder
 
-            // Mic is muted: end any in-flight utterance cleanly and never stream noise
+            // Mic is muted: signal end of mic stream cleanly so server VAD does not hang
             if (chunk.isEmpty()) {
                 if (gateOpenedInCurrentUtterance && !hasSignalledUtteranceEnd) {
                     hasSignalledUtteranceEnd = true
@@ -1889,37 +1949,52 @@ class JarvisConversationService : Service() {
 
             val now = System.currentTimeMillis()
             val isCallRingingNow = app.callManager.hasRingingCall() || app.callManager.hasPendingRejectChannelChoice()
+            val hasHardwareAec = audioRecorder?.isHardwareAecActive == true
 
-            // Earcon Protection: ignore mic input while wake/standby chimes play through the speaker
+            // Earcon Protection: skip streaming while short local wake/standby chime plays
             if (now < com.jarvis.assistant.audio.JarvisSoundEffects.activeUntilMs) {
                 consecutiveVoicedFrames = 0
-                synchronized(preRollLock) { preRollBuffer.clear() }
-                return@AudioRecorder
-            }
-
-            // Acoustic Echo Decay Protection (AEDP): short post-playback guard now that hardware AEC is active
-            val echoDecayWindowMs = if (isCallRingingNow) 100L else 150L
-            if (now - lastPlaybackEndTime < echoDecayWindowMs) {
-                consecutiveVoicedFrames = 0
-                synchronized(preRollLock) { preRollBuffer.clear() }
                 return@AudioRecorder
             }
 
             // Proactive Announcement Pre-Speech Guard
             if (now < proactiveSpeechGuardUntilMs) {
                 consecutiveVoicedFrames = 0
-                synchronized(preRollLock) { preRollBuffer.clear() }
                 return@AudioRecorder
             }
 
-            // Assistant is speaking under hardware AEC (VOICE_COMMUNICATION):
-            // Detect sustained human barge-in above adaptive floor without requiring impossible 0.82f shouting.
-            if (_conversationState.value == ConversationState.SPEAKING || audioPlayer?.isPlaying() == true) {
-                val bargeInThreshold = (ambientNoiseFloor * 2.2f + 0.08f).coerceIn(0.12f, 0.34f)
+            // Software echo-decay guard ONLY needed on rare devices lacking hardware AEC
+            if (!hasHardwareAec) {
+                val echoDecayWindowMs = if (isCallRingingNow) 100L else 180L
+                if (now - lastPlaybackEndTime < echoDecayWindowMs) {
+                    consecutiveVoicedFrames = 0
+                    return@AudioRecorder
+                }
+            }
+
+            val isSpeakingNow = _conversationState.value == ConversationState.SPEAKING || audioPlayer?.isPlaying() == true
+
+            // === NATIVE FULL-DUPLEX CONTINUOUS AUDIO STREAMING ===
+            // Stream every 20ms PCM16 frame continuously without chunk buffering or artificial silence pauses.
+            // Gemini Live's server-side automaticActivityDetection handles natural turn-taking and barge-in.
+            val canStreamContinuouslyNow = hasHardwareAec || !isSpeakingNow
+            if (canStreamContinuouslyNow) {
+                gateOpenedInCurrentUtterance = true
+                hasSignalledUtteranceEnd = false
+                liveWebSocket?.sendAudioChunk(chunk)
+            }
+
+            // Instant local barge-in playback cut when user speaks over assistant
+            if (isSpeakingNow) {
+                val bargeInThreshold = if (hasHardwareAec) {
+                    (ambientNoiseFloor * 2.1f + 0.075f).coerceIn(0.11f, 0.30f)
+                } else {
+                    (ambientNoiseFloor * 2.6f + 0.14f).coerceIn(0.18f, 0.42f)
+                }
                 if (amplitude >= bargeInThreshold) {
                     consecutiveVoicedFrames++
-                    if (consecutiveVoicedFrames >= 4) {
-                        Log.i("JarvisService", "Voice barge-in detected under AEC (micAmp=$amplitude, threshold=$bargeInThreshold)")
+                    if (consecutiveVoicedFrames >= 3) {
+                        Log.i("JarvisService", "Full-duplex barge-in (aec=$hasHardwareAec, micAmp=$amplitude, threshold=$bargeInThreshold)")
                         isPostNotificationWindow = false
                         cancelPostNotificationStandbyTimer()
                         suppressAudioUntilTurnComplete = true
@@ -1938,75 +2013,29 @@ class JarvisConversationService : Service() {
                         _liveAssistantResponse.value = ""
                         hasExecutedCommandInCurrentTurn = false
                         totalVoicedFramesInCurrentUtterance = consecutiveVoicedFrames
-                        val bufferedFrames = synchronized(preRollLock) {
-                            if (preRollBuffer.isEmpty()) emptyList() else {
-                                val copy = preRollBuffer.toList()
-                                preRollBuffer.clear()
-                                copy
-                            }
+                        if (!canStreamContinuouslyNow) {
+                            liveWebSocket?.sendAudioChunk(chunk)
                         }
-                        for (frame in bufferedFrames) {
-                            liveWebSocket?.sendAudioChunk(frame)
-                        }
-                        liveWebSocket?.sendAudioChunk(chunk)
                     }
                 } else {
                     consecutiveVoicedFrames = 0
-                    synchronized(preRollLock) {
-                        if (preRollBuffer.size >= 10) {
-                            preRollBuffer.removeFirst()
-                        }
-                        preRollBuffer.addLast(chunk)
-                    }
                 }
                 return@AudioRecorder
             }
 
-            // Adaptive Noise Gate (calibrated for 8000.0 RMS normalization):
-            // Dynamically track ambient noise floor between 0.01f (quiet room) and 0.22f (noisy crowd).
+            // Adaptive ambient noise floor for visual orb reactivity & barge-in sensitivity
             if (!hasSpeechInCurrentUtterance) {
                 if (amplitude < ambientNoiseFloor) {
                     ambientNoiseFloor = (ambientNoiseFloor * 0.92f + amplitude * 0.08f).coerceIn(0.01f, 0.22f)
-                } else if (consecutiveVoicedFrames < 4) {
+                } else if (consecutiveVoicedFrames < 3) {
                     ambientNoiseFloor = (ambientNoiseFloor * 0.985f + amplitude * 0.015f).coerceIn(0.01f, 0.22f)
                 }
             }
 
-            val maxThreshold = if (isCallRingingNow) 0.22f else 0.30f
-            val voiceThreshold = (ambientNoiseFloor * 1.8f + 0.045f).coerceIn(0.08f, maxThreshold)
-            val isThinking = _conversationState.value == ConversationState.THINKING
+            val maxThreshold = if (isCallRingingNow) 0.22f else 0.28f
+            val voiceThreshold = (ambientNoiseFloor * 1.75f + 0.04f).coerceIn(0.07f, maxThreshold)
+            val requiredFrames = if (isCallRingingNow) 3 else 4
 
-            // Gate WebSocket audio stream with a 200ms (10-frame) pre-roll ring buffer.
-            // Require consecutive voiced frames before flushing pre-roll so single transient clicks never dump noise.
-            val gateOpen = hasSpeechInCurrentUtterance ||
-                (amplitude >= voiceThreshold && (
-                    (isThinking && consecutiveVoicedFrames >= 3) ||
-                        (!isThinking && consecutiveVoicedFrames >= 2)
-                    ))
-
-            if (gateOpen) {
-                gateOpenedInCurrentUtterance = true
-                val bufferedFrames = synchronized(preRollLock) {
-                    if (preRollBuffer.isEmpty()) emptyList() else {
-                        val copy = preRollBuffer.toList()
-                        preRollBuffer.clear()
-                        copy
-                    }
-                }
-                for (frame in bufferedFrames) {
-                    liveWebSocket?.sendAudioChunk(frame)
-                }
-                liveWebSocket?.sendAudioChunk(chunk)
-            } else {
-                synchronized(preRollLock) {
-                    if (preRollBuffer.size >= 10) {
-                        preRollBuffer.removeFirst()
-                    }
-                    preRollBuffer.addLast(chunk)
-                }
-            }
-
-            val requiredFrames = if (isCallRingingNow) 4 else 5
             if (amplitude > voiceThreshold) {
                 consecutiveVoicedFrames++
                 lastUserSpeechDetectedTime = now
@@ -2026,79 +2055,59 @@ class JarvisConversationService : Service() {
                         totalVoicedFramesInCurrentUtterance = 0
                     }
                     hasSpeechInCurrentUtterance = true
-                    hasSignalledUtteranceEnd = false
                     totalVoicedFramesInCurrentUtterance++
                     if (_conversationState.value != ConversationState.LISTENING) {
                         _conversationState.value = ConversationState.LISTENING
                     }
                 }
 
-                // Ringing Call Safety: force audioStreamEnd if ringtone keeps amplitude elevated after speech
+                // Ringing Call Safety: execute clear spoken call decision even if ringtone stays loud
                 if (isCallRingingNow &&
                     hasSpeechInCurrentUtterance &&
-                    !hasSignalledUtteranceEnd &&
-                    (now - utteranceStartTimeMs > 4200L) &&
+                    (now - utteranceStartTimeMs > 3500L) &&
                     currentTurnUserText.trim().isNotEmpty()
                 ) {
-                    hasSignalledUtteranceEnd = true
                     hasSpeechInCurrentUtterance = false
-                    liveWebSocket?.sendAudioStreamEnd()
                     checkAndExecuteCommand(currentTurnUserText.toString())
                 }
             } else {
                 consecutiveVoicedFrames = 0
                 val silentDuration = now - lastUserSpeechDetectedTime
-                val silenceThresholdMs = if (isCallRingingNow) 360L else 950L
+                // Fast visual transition to THINKING aligned with server-side 420ms VAD — WITHOUT sending audioStreamEnd!
+                val uiPauseThresholdMs = if (isCallRingingNow) 340L else 500L
 
                 if (_conversationState.value == ConversationState.LISTENING) {
                     _audioLevel.value = amplitude
                     _audioFrequency.value = frequencyData
 
-                    if (silentDuration > silenceThresholdMs) {
+                    if (silentDuration > uiPauseThresholdMs) {
                         val hasValidUtterance = currentTurnUserText.trim().isNotEmpty() ||
-                            totalVoicedFramesInCurrentUtterance >= 10
+                            totalVoicedFramesInCurrentUtterance >= 8
+
+                        hasSpeechInCurrentUtterance = false
+                        consecutiveVoicedFrames = 0
+                        totalVoicedFramesInCurrentUtterance = 0
 
                         if (hasValidUtterance) {
-                            if (!hasSignalledUtteranceEnd && gateOpenedInCurrentUtterance) {
-                                hasSignalledUtteranceEnd = true
-                                liveWebSocket?.sendAudioStreamEnd()
-                            }
-                            gateOpenedInCurrentUtterance = false
-                            // Clear speech flag immediately so THINKING state does not keep gateOpen=true
-                            hasSpeechInCurrentUtterance = false
-                            consecutiveVoicedFrames = 0
-                            totalVoicedFramesInCurrentUtterance = 0
-
                             if (isCallRingingNow && !hasExecutedCommandInCurrentTurn && currentTurnUserText.trim().isNotEmpty()) {
                                 checkAndExecuteCommand(currentTurnUserText.toString())
                             }
                             _conversationState.value = ConversationState.THINKING
                             thinkingTimeoutJob?.cancel()
                             thinkingTimeoutJob = serviceScope.launch {
-                                delay(14_000L)
+                                delay(12_000L)
                                 if (_conversationState.value == ConversationState.THINKING &&
                                     (audioPlayer == null || !audioPlayer!!.isPlaying()) &&
                                     activeToolCalls.get() == 0
                                 ) {
                                     Log.i("JarvisService", "Thinking timeout safety; returning to IDLE")
                                     hasSpeechInCurrentUtterance = false
-                                    hasSignalledUtteranceEnd = false
-                                    gateOpenedInCurrentUtterance = false
                                     consecutiveVoicedFrames = 0
                                     totalVoicedFramesInCurrentUtterance = 0
                                     _conversationState.value = ConversationState.IDLE
                                 }
                             }
                         } else {
-                            // Brief click or transient non-speech burst: close any opened stream and return to IDLE
-                            if (!hasSignalledUtteranceEnd && gateOpenedInCurrentUtterance) {
-                                liveWebSocket?.sendAudioStreamEnd()
-                            }
-                            gateOpenedInCurrentUtterance = false
-                            hasSpeechInCurrentUtterance = false
-                            hasSignalledUtteranceEnd = false
-                            consecutiveVoicedFrames = 0
-                            totalVoicedFramesInCurrentUtterance = 0
                             _conversationState.value = ConversationState.IDLE
                         }
                     }

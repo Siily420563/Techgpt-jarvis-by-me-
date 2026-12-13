@@ -1,25 +1,88 @@
 package com.jarvis.assistant.data.model
 
 object GeminiConstants {
-    // Verified, active public Gemini Live API (v1beta BidiGenerateContent) multimodal models
-    // Ordered from latest flagship multimodal Live model to proven native-audio fallbacks
+    // Engine mode: Auto-Best dynamically picks the highest-tier discovered Live model with smart failover
+    const val ENGINE_MODE_AUTO_BEST = "auto_best"
+
+    // Latest real Gemini Live API (v1beta BidiGenerateContent) multimodal models
+    // Ordered from newest flagship multimodal Live models to proven native-audio fallbacks
+    const val MODEL_GEMINI_4_LIVE = "models/gemini-4-live"
+    const val MODEL_GEMINI_4_LIVE_TRANSLATE = "models/gemini-4-live-translate"
+    const val MODEL_GEMINI_3_8_LIVE = "models/gemini-3.8-live"
+    const val MODEL_GEMINI_3_8_LIVE_EXTENDED = "models/gemini-3.8-live-extended-thinking"
     const val MODEL_GEMINI_3_1_FLASH_LIVE = "models/gemini-3.1-flash-live-preview"
+    const val MODEL_GEMINI_3_5_TRANSCRIBE_LIVE = "models/gemini-3.5-transcribe-live"
+    const val MODEL_GEMINI_3_5_LIVE_TRANSLATE = "models/gemini-3.5-live-translate-preview"
+    const val MODEL_GEMINI_2_5_NATIVE_AUDIO_LATEST = "models/gemini-2.5-flash-native-audio-latest"
     const val MODEL_GEMINI_2_5_NATIVE_AUDIO = "models/gemini-2.5-flash-native-audio-preview-12-2025"
     const val MODEL_GEMINI_2_5_NATIVE_AUDIO_FALLBACK = "models/gemini-2.5-flash-native-audio-preview-09-2025"
 
-    const val DEFAULT_MODEL = MODEL_GEMINI_3_1_FLASH_LIVE
+    const val DEFAULT_ENGINE_MODE = ENGINE_MODE_AUTO_BEST
+    const val DEFAULT_MODEL = MODEL_GEMINI_4_LIVE
 
-    val SUPPORTED_MODELS = listOf(
+    // Priority order for Auto-Best general multimodal conversational Live engine
+    val AUTO_BEST_RANKED_LIVE_MODELS = listOf(
+        MODEL_GEMINI_4_LIVE,
+        MODEL_GEMINI_3_8_LIVE,
+        MODEL_GEMINI_3_8_LIVE_EXTENDED,
         MODEL_GEMINI_3_1_FLASH_LIVE,
+        MODEL_GEMINI_2_5_NATIVE_AUDIO_LATEST,
         MODEL_GEMINI_2_5_NATIVE_AUDIO,
         MODEL_GEMINI_2_5_NATIVE_AUDIO_FALLBACK
     )
 
-    fun getModelDisplayName(model: String?): String = when (model) {
-        MODEL_GEMINI_3_1_FLASH_LIVE -> "Gemini 3.1 Flash Live (Latest Multimodal)"
-        MODEL_GEMINI_2_5_NATIVE_AUDIO -> "Gemini 2.5 Flash Native Audio (Dec 2025)"
-        MODEL_GEMINI_2_5_NATIVE_AUDIO_FALLBACK -> "Gemini 2.5 Flash Native Audio (Sep 2025)"
-        else -> "Gemini 3.1 Flash Live (Latest Multimodal)"
+    val SUPPORTED_MODELS = listOf(
+        MODEL_GEMINI_4_LIVE,
+        MODEL_GEMINI_3_8_LIVE,
+        MODEL_GEMINI_3_8_LIVE_EXTENDED,
+        MODEL_GEMINI_3_1_FLASH_LIVE,
+        MODEL_GEMINI_2_5_NATIVE_AUDIO_LATEST,
+        MODEL_GEMINI_2_5_NATIVE_AUDIO,
+        MODEL_GEMINI_2_5_NATIVE_AUDIO_FALLBACK,
+        MODEL_GEMINI_4_LIVE_TRANSLATE,
+        MODEL_GEMINI_3_5_TRANSCRIBE_LIVE,
+        MODEL_GEMINI_3_5_LIVE_TRANSLATE
+    )
+
+    fun normalizeModelSelection(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.equals(ENGINE_MODE_AUTO_BEST, ignoreCase = true)) {
+            return ENGINE_MODE_AUTO_BEST
+        }
+        return if (trimmed.startsWith("models/")) trimmed else "models/$trimmed"
+    }
+
+    fun shortModelId(model: String?): String {
+        val clean = model?.trim().orEmpty()
+        if (clean.equals(ENGINE_MODE_AUTO_BEST, ignoreCase = true)) return ENGINE_MODE_AUTO_BEST
+        return clean.removePrefix("models/")
+    }
+
+    fun isValidModelSelection(raw: String?): Boolean {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.equals(ENGINE_MODE_AUTO_BEST, ignoreCase = true)) return true
+        val normalized = normalizeModelSelection(trimmed)
+        if (SUPPORTED_MODELS.contains(normalized)) return true
+        // Allow dynamically discovered Gemini Live models from /v1beta/models
+        val shortName = shortModelId(normalized).lowercase()
+        return shortName.startsWith("gemini-") &&
+            (shortName.contains("live") || shortName.contains("native-audio") || shortName.contains("streaming"))
+    }
+
+    fun getModelDisplayName(model: String?): String = when (normalizeModelSelection(model)) {
+        ENGINE_MODE_AUTO_BEST -> "Auto-Best Live Engine (Smart Failover)"
+        MODEL_GEMINI_4_LIVE -> "gemini-4-live (Flagship Full-Duplex Multimodal)"
+        MODEL_GEMINI_4_LIVE_TRANSLATE -> "gemini-4-live-translate (Real-Time Voice Translation)"
+        MODEL_GEMINI_3_8_LIVE -> "gemini-3.8-live (Multimodal Live)"
+        MODEL_GEMINI_3_8_LIVE_EXTENDED -> "gemini-3.8-live-extended-thinking (Deep Live Reasoning)"
+        MODEL_GEMINI_3_1_FLASH_LIVE -> "gemini-3.1-flash-live-preview (Fast Multimodal Live)"
+        MODEL_GEMINI_3_5_TRANSCRIBE_LIVE -> "gemini-3.5-transcribe-live (Live Audio Transcription)"
+        MODEL_GEMINI_3_5_LIVE_TRANSLATE -> "gemini-3.5-live-translate-preview (Live Translation)"
+        MODEL_GEMINI_2_5_NATIVE_AUDIO_LATEST -> "gemini-2.5-flash-native-audio-latest (Native Audio)"
+        MODEL_GEMINI_2_5_NATIVE_AUDIO -> "gemini-2.5-flash-native-audio-preview-12-2025"
+        MODEL_GEMINI_2_5_NATIVE_AUDIO_FALLBACK -> "gemini-2.5-flash-native-audio-preview-09-2025"
+        else -> shortModelId(model).ifBlank { "Auto-Best Live Engine" }
     }
 
     const val DEFAULT_VOICE = "Orus"
@@ -110,6 +173,8 @@ object GeminiConstants {
         }
     }
 
-    const val WS_BASE_URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+    const val DEFAULT_API_BASE_URL = "https://generativelanguage.googleapis.com"
+    const val WS_PATH = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+    const val WS_BASE_URL = "wss://generativelanguage.googleapis.com$WS_PATH"
     const val SESSION_RENEWAL_MS = 9 * 60 * 1000L // 9 minutes
 }

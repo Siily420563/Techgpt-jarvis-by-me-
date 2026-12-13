@@ -54,9 +54,9 @@ class AppPreferences(context: Context) {
     private fun migrateUnsupportedModel() {
         try {
             val stored = prefs.getString(KEY_MODEL, null)
-            if (stored != null && !GeminiConstants.SUPPORTED_MODELS.contains(stored)) {
-                Log.i(TAG, "Migrating unsupported model '$stored' -> '${GeminiConstants.DEFAULT_MODEL}'")
-                prefs.edit().putString(KEY_MODEL, GeminiConstants.DEFAULT_MODEL).apply()
+            if (stored != null && !GeminiConstants.isValidModelSelection(stored)) {
+                Log.i(TAG, "Migrating unsupported model '$stored' -> '${GeminiConstants.DEFAULT_ENGINE_MODE}'")
+                prefs.edit().putString(KEY_MODEL, GeminiConstants.DEFAULT_ENGINE_MODE).apply()
             }
         } catch (_: Exception) {}
     }
@@ -67,6 +67,13 @@ class AppPreferences(context: Context) {
         private const val SECURE_PREF_NAME = "jarvis_secure_prefs"
         private const val KEY_API_KEY = "key_api_key"
         private const val KEY_MODEL = "key_model"
+        private const val KEY_CUSTOM_GATEWAY_URL = "key_custom_gateway_url"
+        private const val KEY_DISCOVERED_LIVE_MODELS = "key_discovered_live_models"
+        private const val KEY_DISCOVERED_DEEP_BRAIN_MODELS = "key_discovered_deep_brain_models"
+        private const val KEY_LAST_VERIFIED_MODEL = "key_last_verified_model"
+        private const val KEY_LAST_PING_MS = "key_last_ping_ms"
+        private const val KEY_LAST_DISCOVERY_TS = "key_last_discovery_ts"
+        private const val KEY_PROACTIVE_SCREEN_VISION = "key_proactive_screen_vision"
         private const val KEY_VOICE = "key_voice"
         private const val KEY_PERSONALITY = "key_personality"
         private const val KEY_USER_NAME = "key_user_name"
@@ -115,17 +122,104 @@ class AppPreferences(context: Context) {
 
     var aiModel: String
         get() {
-            val stored = prefs.getString(KEY_MODEL, GeminiConstants.DEFAULT_MODEL) ?: GeminiConstants.DEFAULT_MODEL
-            return if (GeminiConstants.SUPPORTED_MODELS.contains(stored)) {
-                stored
+            val stored = prefs.getString(KEY_MODEL, GeminiConstants.DEFAULT_ENGINE_MODE)
+                ?: GeminiConstants.DEFAULT_ENGINE_MODE
+            return if (GeminiConstants.isValidModelSelection(stored)) {
+                GeminiConstants.normalizeModelSelection(stored)
             } else {
-                GeminiConstants.DEFAULT_MODEL
+                GeminiConstants.DEFAULT_ENGINE_MODE
             }
         }
         set(value) {
-            val valid = if (GeminiConstants.SUPPORTED_MODELS.contains(value)) value else GeminiConstants.DEFAULT_MODEL
+            val valid = if (GeminiConstants.isValidModelSelection(value)) {
+                GeminiConstants.normalizeModelSelection(value)
+            } else {
+                GeminiConstants.DEFAULT_ENGINE_MODE
+            }
             prefs.edit().putString(KEY_MODEL, valid).apply()
         }
+
+    var customGatewayUrl: String
+        get() = prefs.getString(KEY_CUSTOM_GATEWAY_URL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CUSTOM_GATEWAY_URL, value.trim()).apply()
+
+    var lastVerifiedModel: String
+        get() = prefs.getString(KEY_LAST_VERIFIED_MODEL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_VERIFIED_MODEL, value.trim()).apply()
+
+    var lastPingMs: Int
+        get() = prefs.getInt(KEY_LAST_PING_MS, 0)
+        set(value) = prefs.edit().putInt(KEY_LAST_PING_MS, value.coerceAtLeast(0)).apply()
+
+    var lastDiscoveryTimestampMs: Long
+        get() = prefs.getLong(KEY_LAST_DISCOVERY_TS, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_DISCOVERY_TS, value).apply()
+
+    var isProactiveScreenVisionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PROACTIVE_SCREEN_VISION, true)
+        set(value) = prefs.edit().putBoolean(KEY_PROACTIVE_SCREEN_VISION, value).apply()
+
+    fun getDiscoveredLiveModels(): List<String> {
+        val json = prefs.getString(KEY_DISCOVERED_LIVE_MODELS, null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<String>>() {}.type
+            gson.fromJson<List<String>>(json, type)?.filter { it.isNotBlank() } ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun setDiscoveredLiveModels(models: List<String>) {
+        prefs.edit()
+            .putString(KEY_DISCOVERED_LIVE_MODELS, gson.toJson(models.distinct()))
+            .putLong(KEY_LAST_DISCOVERY_TS, System.currentTimeMillis())
+            .apply()
+    }
+
+    fun getDiscoveredDeepBrainModels(): List<String> {
+        val json = prefs.getString(KEY_DISCOVERED_DEEP_BRAIN_MODELS, null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<String>>() {}.type
+            gson.fromJson<List<String>>(json, type)?.filter { it.isNotBlank() } ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun setDiscoveredDeepBrainModels(models: List<String>) {
+        prefs.edit()
+            .putString(KEY_DISCOVERED_DEEP_BRAIN_MODELS, gson.toJson(models.distinct()))
+            .apply()
+    }
+
+    /**
+     * Resolves the exact ordered failover chain for the active engine mode:
+     * - If Auto-Best: prefers verified/discovered general Live models ranked best-first, then built-in ranked fallbacks.
+     * - If user explicitly selected a model: puts that model first, followed by Auto-Best failover models.
+     */
+    fun resolveOrderedFailoverModels(): List<String> {
+        val selected = aiModel
+        val discoveredGeneral = getDiscoveredLiveModels()
+            .map { GeminiConstants.normalizeModelSelection(it) }
+            .filterNot { com.jarvis.assistant.network.LiveModelDiscoveryClient.isSpecializedLiveModel(it) }
+            .sortedBy { com.jarvis.assistant.network.LiveModelDiscoveryClient.rankLiveModelPriority(it) }
+
+        val chain = LinkedHashSet<String>()
+        if (selected != GeminiConstants.ENGINE_MODE_AUTO_BEST) {
+            chain.add(GeminiConstants.normalizeModelSelection(selected))
+        } else if (lastVerifiedModel.isNotBlank() &&
+            !com.jarvis.assistant.network.LiveModelDiscoveryClient.isSpecializedLiveModel(lastVerifiedModel)
+        ) {
+            val verifiedNorm = GeminiConstants.normalizeModelSelection(lastVerifiedModel)
+            // Keep verified model near top if it is still top-ranked or discovered
+            if (discoveredGeneral.isEmpty() || discoveredGeneral.firstOrNull() == verifiedNorm) {
+                chain.add(verifiedNorm)
+            }
+        }
+        chain.addAll(discoveredGeneral)
+        chain.addAll(GeminiConstants.AUTO_BEST_RANKED_LIVE_MODELS)
+        return chain.toList()
+    }
 
     var voice: String
         get() {

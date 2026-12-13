@@ -53,7 +53,10 @@ class ScreenCaptureManager private constructor() {
 
     private var onFrameCallback: ((ByteArray) -> Unit)? = null
     private var lastFrameTime = 0L
-    private var minFrameIntervalMs = 1000L // 1 FPS optimal for Gemini Multimodal Live API
+    private var minFrameIntervalMs = 1000L // Steady 1 FPS cadence for Gemini Multimodal Live API
+    private val changeBurstMinIntervalMs = 450L // Fast proactive burst when screen changes noticeably
+    private val changeDeltaThreshold = 18 // Mean luma delta (0..255) across 16x16 grid
+    private var lastLumaGrid: IntArray? = null
     private var framesSent = 0
 
     @Volatile
@@ -180,16 +183,35 @@ class ScreenCaptureManager private constructor() {
                 latestBitmap = cleanBitmap
             }
 
-            // Check if we should stream this frame out to Gemini Live
+            // Continuous proactive streaming: steady 1 FPS cadence PLUS fast ~450ms change-burst dispatch
+            // whenever a popup, alert, screen transition, or visual change appears on screen.
             val now = System.currentTimeMillis()
-            if (now - lastFrameTime >= minFrameIntervalMs) {
-                lastFrameTime = now
-                val jpegBytes = compressBitmapToJpeg(cleanBitmap, 70)
-                framesSent++
-                if (framesSent % 10 == 1) {
-                    Log.i(TAG, "Streamed frame #$framesSent to Gemini (${jpegBytes.size / 1024} KB, ${cleanBitmap.width}x${cleanBitmap.height})")
+            val elapsed = now - lastFrameTime
+            if (elapsed >= changeBurstMinIntervalMs) {
+                val shouldDispatch = if (elapsed >= minFrameIntervalMs) {
+                    lastLumaGrid = computeLumaGrid(cleanBitmap)
+                    true
+                } else {
+                    val currentGrid = computeLumaGrid(cleanBitmap)
+                    val prevGrid = lastLumaGrid
+                    val delta = computeMeanLumaDelta(prevGrid, currentGrid)
+                    if (delta >= changeDeltaThreshold) {
+                        lastLumaGrid = currentGrid
+                        true
+                    } else {
+                        false
+                    }
                 }
-                onFrameCallback?.invoke(jpegBytes)
+
+                if (shouldDispatch) {
+                    lastFrameTime = now
+                    val jpegBytes = compressBitmapToJpeg(cleanBitmap, 70)
+                    framesSent++
+                    if (framesSent % 10 == 1) {
+                        Log.i(TAG, "Streamed frame #$framesSent to Gemini (${jpegBytes.size / 1024} KB, ${cleanBitmap.width}x${cleanBitmap.height})")
+                    }
+                    onFrameCallback?.invoke(jpegBytes)
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error acquiring image frame: ${e.message}")
@@ -217,6 +239,37 @@ class ScreenCaptureManager private constructor() {
         return stream.toByteArray()
     }
 
+    private fun computeLumaGrid(bitmap: Bitmap): IntArray {
+        val grid = IntArray(256) // 16x16 sampled grid
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return grid
+        val stepX = (w / 16).coerceAtLeast(1)
+        val stepY = (h / 16).coerceAtLeast(1)
+        var idx = 0
+        for (gy in 0 until 16) {
+            val py = (gy * stepY + stepY / 2).coerceIn(0, h - 1)
+            for (gx in 0 until 16) {
+                val px = (gx * stepX + stepX / 2).coerceIn(0, w - 1)
+                val pixel = bitmap.getPixel(px, py)
+                val r = (pixel shr 16) and 0xFF
+                val g = (pixel shr 8) and 0xFF
+                val b = pixel and 0xFF
+                grid[idx++] = (r * 77 + g * 150 + b * 29) shr 8
+            }
+        }
+        return grid
+    }
+
+    private fun computeMeanLumaDelta(prev: IntArray?, curr: IntArray): Int {
+        if (prev == null || prev.size != curr.size) return 255
+        var sum = 0
+        for (i in curr.indices) {
+            sum += kotlin.math.abs(curr[i] - prev[i])
+        }
+        return sum / curr.size
+    }
+
     fun setStreamingInterval(intervalMs: Long) {
         this.minFrameIntervalMs = intervalMs.coerceAtLeast(300L)
     }
@@ -225,6 +278,7 @@ class ScreenCaptureManager private constructor() {
         Log.i(TAG, "Stopping screen capture...")
         _isSharing.value = false
         onFrameCallback = null
+        lastLumaGrid = null
         framesSent = 0
 
         try {

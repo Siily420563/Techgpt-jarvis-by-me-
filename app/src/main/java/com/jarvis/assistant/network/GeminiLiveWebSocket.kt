@@ -17,8 +17,25 @@ class GeminiLiveWebSocket(
     private val model: String,
     private val voiceName: String,
     private val systemPrompt: String,
-    private val listener: Listener
+    private val listener: Listener,
+    private val fallbackModels: List<String> = emptyList(),
+    private val customGatewayUrl: String = ""
 ) {
+    enum class SetupTier {
+        FULL_NATIVE_STREAMING,
+        COMPAT_STREAMING,
+        MINIMAL
+    }
+
+    data class ConnectionDiagnosticResult(
+        val success: Boolean,
+        val activeModel: String,
+        val pingMs: Long,
+        val liveVoiceModels: List<String>,
+        val deepBrainModels: List<String>,
+        val message: String
+    )
+
     interface Listener {
         fun onConnectionStateChanged(status: String)
         fun onAudioDataReceived(pcmData: ByteArray)
@@ -28,6 +45,7 @@ class GeminiLiveWebSocket(
         fun onTurnCompleted()
         fun onError(message: String)
         fun onToolCall(callId: String, name: String, args: JSONObject)
+        fun onActiveModelVerified(modelName: String, setupTier: SetupTier) {}
     }
 
     companion object {
@@ -89,13 +107,20 @@ class GeminiLiveWebSocket(
 
         /**
          * Builds the canonical pure-camelCase v1beta BidiGenerateContentSetup payload.
-         * Extracted as a static helper so both runtime and unit tests verify schema compliance.
+         * Supports 3-tier capability negotiation:
+         * - FULL_NATIVE_STREAMING: continuous full-duplex server VAD, proactiveAudio, affective dialog,
+         *   sliding-window context compression, session resumption, and dual transcriptions.
+         * - COMPAT_STREAMING: continuous server VAD, session resumption, and transcriptions without
+         *   experimental flags that older models may reject.
+         * - MINIMAL: baseline AUDIO + voice + tools fallback.
          */
         fun buildSetupPayload(
             activeModel: String,
             voiceName: String,
             systemPrompt: String,
-            minimalMode: Boolean = false
+            minimalMode: Boolean = false,
+            setupTier: SetupTier = if (minimalMode) SetupTier.MINIMAL else SetupTier.FULL_NATIVE_STREAMING,
+            resumptionHandle: String? = null
         ): JSONObject {
             val refreshedPrompt = try {
                 val freshIstTime = com.jarvis.assistant.util.IndianCalendarHelper.getCurrentIstDateTimeString()
@@ -122,11 +147,36 @@ class GeminiLiveWebSocket(
                                 })
                             })
                         })
-                        if (!minimalMode) {
+                        if (setupTier != SetupTier.MINIMAL) {
                             put("temperature", 0.65)
                         }
+                        if (setupTier == SetupTier.FULL_NATIVE_STREAMING) {
+                            put("enableAffectiveDialog", true)
+                        }
                     })
-                    if (!minimalMode) {
+                    if (setupTier == SetupTier.FULL_NATIVE_STREAMING) {
+                        put("proactivity", JSONObject().apply {
+                            put("proactiveAudio", true)
+                        })
+                        put("contextWindowCompression", JSONObject().apply {
+                            put("slidingWindow", JSONObject())
+                        })
+                    }
+                    if (setupTier != SetupTier.MINIMAL) {
+                        put("realtimeInputConfig", JSONObject().apply {
+                            put("automaticActivityDetection", JSONObject().apply {
+                                put("disabled", false)
+                                put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                                put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                                put("prefixPaddingMs", 120)
+                                put("silenceDurationMs", 420)
+                            })
+                        })
+                        put("sessionResumption", JSONObject().apply {
+                            if (!resumptionHandle.isNullOrBlank()) {
+                                put("handle", resumptionHandle)
+                            }
+                        })
                         put("inputAudioTranscription", JSONObject())
                         put("outputAudioTranscription", JSONObject())
                     }
@@ -136,6 +186,12 @@ class GeminiLiveWebSocket(
                 })
             }
         }
+
+        fun buildAudioInputPayload(base64Audio: String): String =
+            "{\"realtimeInput\":{\"audio\":{\"mimeType\":\"audio/pcm;rate=16000\",\"data\":\"$base64Audio\"}}}"
+
+        fun buildVideoInputPayload(base64Image: String): String =
+            "{\"realtimeInput\":{\"video\":{\"mimeType\":\"image/jpeg\",\"data\":\"$base64Image\"}}}"
 
         fun buildFunctionDeclarations(): JSONArray = JSONArray().apply {
             // 1. open_app
@@ -307,11 +363,12 @@ class GeminiLiveWebSocket(
             // 17. click_ui_element
             put(func(
                 name = "click_ui_element",
-                description = "Clicks or toggles a visible UI button, chat, contact, link, tab, switch, or image thumbnail on screen.",
+                description = "Clicks, long-presses, or toggles a visible UI button, chat, contact, link, tab, switch, or image thumbnail on screen.",
                 properties = mapOf(
                     "target_name" to prop("STRING", "Visible label, text, or icon description to tap."),
                     "element_id" to prop("INTEGER", "Optional 1-based element ID from inspect_screen."),
                     "is_toggle" to prop("BOOLEAN", "True when flipping a switch or checkbox."),
+                    "long_press" to prop("BOOLEAN", "True to long-press the target instead of a single tap."),
                     "description" to prop("STRING", "Optional visual context.")
                 ),
                 required = listOf("target_name")
@@ -635,99 +692,195 @@ class GeminiLiveWebSocket(
                 ),
                 required = listOf("percentage")
             ))
+
+            // 49. perform_gesture
+            put(func(
+                name = "perform_gesture",
+                description = "Performs a direct screen touch gesture (tap, double_tap, long_press, or swipe) using normalized 0-1000 screen coordinates when a UI element has no text label.",
+                properties = mapOf(
+                    "action" to prop("STRING", "Gesture action type.", listOf("tap", "double_tap", "long_press", "swipe")),
+                    "x" to prop("INTEGER", "Start X coordinate normalized from 0 (left) to 1000 (right)."),
+                    "y" to prop("INTEGER", "Start Y coordinate normalized from 0 (top) to 1000 (bottom)."),
+                    "end_x" to prop("INTEGER", "End X coordinate (0-1000) for swipe gestures."),
+                    "end_y" to prop("INTEGER", "End Y coordinate (0-1000) for swipe gestures."),
+                    "duration_ms" to prop("INTEGER", "Optional gesture duration in milliseconds.")
+                ),
+                required = listOf("action", "x", "y")
+            ))
+        }
+
+        private suspend fun probeLiveHandshake(
+            apiKey: String,
+            targetModel: String,
+            customGatewayUrl: String
+        ): Triple<Boolean, Long, String> = withContext(Dispatchers.IO) {
+            val startMs = System.currentTimeMillis()
+            val result = CompletableDeferred<Triple<Boolean, Long, String>>()
+            val url = LiveModelDiscoveryClient.buildLiveWebSocketUrl(apiKey, customGatewayUrl)
+            val request = Request.Builder().url(url).build()
+
+            val socket = sharedClient.newWebSocket(request, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    val minimalSetup = JSONObject().apply {
+                        put("setup", JSONObject().apply {
+                            put("model", targetModel)
+                            put("generationConfig", JSONObject().apply {
+                                put("responseModalities", JSONArray().put("AUDIO"))
+                            })
+                        })
+                    }
+                    webSocket.send(minimalSetup.toString())
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    handleTestFrame(webSocket, text)
+                }
+
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    handleTestFrame(webSocket, bytes.utf8())
+                }
+
+                private fun handleTestFrame(ws: WebSocket, raw: String) {
+                    try {
+                        val json = JSONObject(raw)
+                        val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                        if (json.has("setupComplete")) {
+                            result.complete(Triple(true, elapsed, "Verified ${GeminiConstants.shortModelId(targetModel)}"))
+                            ws.close(1000, "Diagnostic complete")
+                        } else if (json.has("error")) {
+                            val msg = json.optJSONObject("error")?.optString("message").orEmpty()
+                            result.complete(Triple(false, elapsed, msg.ifBlank { "Gemini rejected the setup request." }))
+                            ws.close(1000, "Diagnostic error")
+                        }
+                    } catch (_: Exception) {}
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (!result.isCompleted) {
+                        val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                        result.complete(Triple(false, elapsed, "Rejected ($code): ${reason.ifBlank { "Check API key or selected model." }}"))
+                    }
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (!result.isCompleted) {
+                        val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                        val code = response?.code ?: -1
+                        val msg = when (code) {
+                            401, 403 -> "Invalid or unauthorized API key (HTTP $code)."
+                            404 -> "Model not available for this key (HTTP 404)."
+                            429 -> "Rate limit / quota reached (HTTP 429)."
+                            else -> t.message ?: response?.message ?: "Network error connecting to Gemini."
+                        }
+                        result.complete(Triple(false, elapsed, msg))
+                    }
+                }
+            })
+
+            val outcome = withTimeoutOrNull(8_000L) { result.await() }
+                ?: Triple(false, System.currentTimeMillis() - startMs, "Connection timed out after 8s.")
+            try { socket.cancel() } catch (_: Exception) {}
+            outcome
         }
 
         /**
-         * Performs a fast real WebSocket BidiGenerateContent handshake check to validate the API key and model.
+         * Discovers real Live Voice + Deep Brain models from /v1beta/models and verifies a live
+         * BidiGenerateContent WebSocket handshake with measured latency.
          */
-        suspend fun testConnection(apiKey: String, model: String): Pair<Boolean, String> {
+        suspend fun testConnectionAndLatency(
+            apiKey: String,
+            selectedModelOrAuto: String,
+            customGatewayUrl: String = ""
+        ): ConnectionDiagnosticResult {
             val cleanKey = apiKey.trim()
             if (cleanKey.isBlank()) {
-                return false to "API key is empty. Paste your Gemini API key first."
+                return ConnectionDiagnosticResult(
+                    success = false,
+                    activeModel = "",
+                    pingMs = 0L,
+                    liveVoiceModels = emptyList(),
+                    deepBrainModels = emptyList(),
+                    message = "API key is empty. Paste your Gemini API key first."
+                )
             }
-            val targetModel = if (GeminiConstants.SUPPORTED_MODELS.contains(model)) {
-                model
+
+            val discovery = LiveModelDiscoveryClient.discoverModels(cleanKey, customGatewayUrl)
+            val normalizedSelection = GeminiConstants.normalizeModelSelection(selectedModelOrAuto)
+
+            val candidateChain = LinkedHashSet<String>()
+            if (normalizedSelection != GeminiConstants.ENGINE_MODE_AUTO_BEST) {
+                candidateChain.add(normalizedSelection)
+            }
+            candidateChain.addAll(discovery.rankedAutoBestChain)
+            candidateChain.addAll(GeminiConstants.AUTO_BEST_RANKED_LIVE_MODELS)
+
+            val candidates = candidateChain.take(4)
+            var lastFailure = discovery.errorMessage ?: "Unable to connect to Gemini Live."
+            var lastLatency = discovery.latencyMs
+
+            for (candidate in candidates) {
+                val (ok, wsPingMs, msg) = probeLiveHandshake(cleanKey, candidate, customGatewayUrl)
+                lastLatency = wsPingMs
+                if (ok) {
+                    val totalLatency = if (wsPingMs > 0) wsPingMs else discovery.latencyMs
+                    return ConnectionDiagnosticResult(
+                        success = true,
+                        activeModel = candidate,
+                        pingMs = totalLatency,
+                        liveVoiceModels = discovery.liveVoiceModels.ifEmpty { listOf(candidate) },
+                        deepBrainModels = discovery.deepBrainModels,
+                        message = "VERIFIED • ${GeminiConstants.shortModelId(candidate)}"
+                    )
+                }
+                lastFailure = msg
+                // Stop immediately on auth error rather than probing fallback models
+                if (msg.contains("Invalid", ignoreCase = true) || msg.contains("401") || msg.contains("403")) {
+                    break
+                }
+            }
+
+            return ConnectionDiagnosticResult(
+                success = false,
+                activeModel = candidates.firstOrNull().orEmpty(),
+                pingMs = lastLatency,
+                liveVoiceModels = discovery.liveVoiceModels,
+                deepBrainModels = discovery.deepBrainModels,
+                message = lastFailure
+            )
+        }
+
+        /**
+         * Backward-compatible connection check wrapper.
+         */
+        suspend fun testConnection(apiKey: String, model: String, customGatewayUrl: String = ""): Pair<Boolean, String> {
+            val diag = testConnectionAndLatency(apiKey, model, customGatewayUrl)
+            return diag.success to if (diag.success) {
+                "${diag.message} (${diag.pingMs}ms)"
             } else {
-                GeminiConstants.DEFAULT_MODEL
-            }
-
-            return withContext(Dispatchers.IO) {
-                val result = CompletableDeferred<Pair<Boolean, String>>()
-                val request = Request.Builder()
-                    .url("${GeminiConstants.WS_BASE_URL}?key=$cleanKey")
-                    .build()
-
-                val socket = sharedClient.newWebSocket(request, object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        val minimalSetup = JSONObject().apply {
-                            put("setup", JSONObject().apply {
-                                put("model", targetModel)
-                                put("generationConfig", JSONObject().apply {
-                                    put("responseModalities", JSONArray().put("AUDIO"))
-                                })
-                            })
-                        }
-                        webSocket.send(minimalSetup.toString())
-                    }
-
-                    override fun onMessage(webSocket: WebSocket, text: String) {
-                        handleTestFrame(webSocket, text)
-                    }
-
-                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                        handleTestFrame(webSocket, bytes.utf8())
-                    }
-
-                    private fun handleTestFrame(ws: WebSocket, raw: String) {
-                        try {
-                            val json = JSONObject(raw)
-                            if (json.has("setupComplete")) {
-                                result.complete(true to "Connected to ${GeminiConstants.getModelDisplayName(targetModel)}")
-                                ws.close(1000, "Diagnostic complete")
-                            } else if (json.has("error")) {
-                                val msg = json.optJSONObject("error")?.optString("message").orEmpty()
-                                result.complete(false to (msg.ifBlank { "Gemini rejected the setup request." }))
-                                ws.close(1000, "Diagnostic error")
-                            }
-                        } catch (_: Exception) {}
-                    }
-
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        if (!result.isCompleted) {
-                            result.complete(false to "Rejected ($code): ${reason.ifBlank { "Check API key or selected model." }}")
-                        }
-                    }
-
-                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        if (!result.isCompleted) {
-                            val code = response?.code ?: -1
-                            val msg = when (code) {
-                                401, 403 -> "Invalid or unauthorized API key (HTTP $code)."
-                                404 -> "Model not available for this key (HTTP 404)."
-                                429 -> "Rate limit / quota reached (HTTP 429)."
-                                else -> t.message ?: response?.message ?: "Network error connecting to Gemini."
-                            }
-                            result.complete(false to msg)
-                        }
-                    }
-                })
-
-                val outcome = withTimeoutOrNull(8_000L) { result.await() }
-                    ?: (false to "Connection timed out after 8s. Check internet connectivity.")
-                try { socket.cancel() } catch (_: Exception) {}
-                outcome
+                diag.message
             }
         }
     }
 
-    private var activeModel: String = if (model.isNotBlank() && GeminiConstants.SUPPORTED_MODELS.contains(model)) {
-        model
-    } else {
-        GeminiConstants.DEFAULT_MODEL
+    private val orderedFailoverChain: List<String> = buildList {
+        val normalizedPrimary = GeminiConstants.normalizeModelSelection(model)
+        if (normalizedPrimary != GeminiConstants.ENGINE_MODE_AUTO_BEST && GeminiConstants.isValidModelSelection(normalizedPrimary)) {
+            add(normalizedPrimary)
+        }
+        fallbackModels
+            .map { GeminiConstants.normalizeModelSelection(it) }
+            .filter { it != GeminiConstants.ENGINE_MODE_AUTO_BEST && it.isNotBlank() }
+            .forEach { if (!contains(it)) add(it) }
+        GeminiConstants.AUTO_BEST_RANKED_LIVE_MODELS.forEach { if (!contains(it)) add(it) }
     }
+
+    private var activeModel: String = orderedFailoverChain.firstOrNull() ?: GeminiConstants.DEFAULT_MODEL
+    private var currentSetupTier: SetupTier = SetupTier.FULL_NATIVE_STREAMING
     private val triedModels = mutableSetOf<String>()
-    private val triedMinimalForCurrentModel = AtomicBoolean(false)
     private val consecutiveNetworkFailures = AtomicInteger(0)
+
+    @Volatile
+    private var latestResumptionHandle: String? = null
 
     private val socketLock = Any()
 
@@ -745,34 +898,46 @@ class GeminiLiveWebSocket(
 
     fun isSessionReady(): Boolean = isConnected.get() && isSetupComplete.get()
     fun getActiveModel(): String = activeModel
+    fun getCurrentSetupTier(): SetupTier = currentSetupTier
 
     fun connect(scope: CoroutineScope) {
         coroutineScope = scope
         isManuallyStopped.set(false)
         triedModels.clear()
-        triedMinimalForCurrentModel.set(false)
+        activeModel = orderedFailoverChain.firstOrNull() ?: GeminiConstants.DEFAULT_MODEL
+        currentSetupTier = SetupTier.FULL_NATIVE_STREAMING
         consecutiveNetworkFailures.set(0)
         initiateConnection()
     }
 
-    private fun tryFallbackOnSetupRejection(reason: String): Boolean {
-        // Step 1: If full setup failed on this model, try minimal setup once before switching models
-        if (!triedMinimalForCurrentModel.getAndSet(true)) {
-            Log.w(TAG, "Setup rejected on $activeModel ($reason). Retrying with baseline setup...")
-            listener.onConnectionStateChanged("RECONNECTING...")
-            scheduleReconnect(delayMs = 200L)
-            return true
+    private fun tryFallbackOnSetupRejection(reason: String, skipTierDowngrade: Boolean = false): Boolean {
+        // Step 1: Negotiate setup tier on current model (FULL_NATIVE_STREAMING -> COMPAT_STREAMING -> MINIMAL)
+        if (!skipTierDowngrade) {
+            val nextTier = when (currentSetupTier) {
+                SetupTier.FULL_NATIVE_STREAMING -> SetupTier.COMPAT_STREAMING
+                SetupTier.COMPAT_STREAMING -> SetupTier.MINIMAL
+                SetupTier.MINIMAL -> null
+            }
+            if (nextTier != null) {
+                Log.w(TAG, "Setup rejected on $activeModel tier=$currentSetupTier ($reason). Negotiating -> $nextTier")
+                currentSetupTier = nextTier
+                latestResumptionHandle = null
+                listener.onConnectionStateChanged("RECONNECTING...")
+                scheduleReconnect(delayMs = 150L)
+                return true
+            }
         }
 
-        // Step 2: Advance to next verified model in SUPPORTED_MODELS
+        // Step 2: Advance to next model in ordered Auto-Best failover chain
         triedModels.add(activeModel)
-        val nextModel = GeminiConstants.SUPPORTED_MODELS.firstOrNull { !triedModels.contains(it) }
+        val nextModel = orderedFailoverChain.firstOrNull { !triedModels.contains(it) }
         if (nextModel != null) {
-            Log.w(TAG, "Model $activeModel unavailable ($reason). Fast-falling back to $nextModel")
+            Log.w(TAG, "Model $activeModel unavailable ($reason). Smart-failing over -> $nextModel")
             activeModel = nextModel
-            triedMinimalForCurrentModel.set(false)
+            currentSetupTier = SetupTier.FULL_NATIVE_STREAMING
+            latestResumptionHandle = null
             listener.onConnectionStateChanged("RECONNECTING...")
-            scheduleReconnect(delayMs = 200L)
+            scheduleReconnect(delayMs = 150L)
             return true
         }
         return false
@@ -837,7 +1002,7 @@ class GeminiLiveWebSocket(
         listener.onConnectionStateChanged("CONNECTING...")
 
         try {
-            val url = "${GeminiConstants.WS_BASE_URL}?key=$apiKey"
+            val url = LiveModelDiscoveryClient.buildLiveWebSocketUrl(apiKey, customGatewayUrl)
             val request = Request.Builder()
                 .url(url)
                 .build()
@@ -848,7 +1013,7 @@ class GeminiLiveWebSocket(
 
                 override fun onOpen(socket: WebSocket, response: Response) {
                     if (!isCurrentSocket(socket)) return
-                    Log.d(TAG, "WebSocket connected to Gemini Live (model=$activeModel, minimal=${triedMinimalForCurrentModel.get()})")
+                    Log.d(TAG, "WebSocket connected to Gemini Live (model=$activeModel, tier=$currentSetupTier)")
                     isConnected.set(true)
                     sendSetupMessage(socket)
 
@@ -922,15 +1087,17 @@ class GeminiLiveWebSocket(
                     }
 
                     if (isQuotaError(-1, reason)) {
-                        triedMinimalForCurrentModel.set(true) // skip minimal retry, jump straight to next model
-                        if (tryFallbackOnSetupRejection("Quota: $reason")) return
+                        if (tryFallbackOnSetupRejection("Quota: $reason", skipTierDowngrade = true)) return
                         listener.onError("Gemini API quota reached. Try again in a minute.")
                         listener.onConnectionStateChanged("OFFLINE")
                         return
                     }
 
                     if (!wasReady && (code in listOf(1003, 1007, 1008) || isModelOrSetupRejection(-1, reason))) {
-                        if (tryFallbackOnSetupRejection("code=$code: $reason")) return
+                        val isMissingModel = reason.contains("not found", ignoreCase = true) ||
+                            reason.contains("does not exist", ignoreCase = true) ||
+                            reason.contains("not supported for bidi", ignoreCase = true)
+                        if (tryFallbackOnSetupRejection("code=$code: $reason", skipTierDowngrade = isMissingModel)) return
                         listener.onError("Gemini rejected setup: ${reason.ifBlank { "code $code" }}")
                         listener.onConnectionStateChanged("OFFLINE")
                         return
@@ -972,15 +1139,14 @@ class GeminiLiveWebSocket(
                     }
 
                     if (isQuotaError(httpCode, errorMsg)) {
-                        triedMinimalForCurrentModel.set(true)
-                        if (tryFallbackOnSetupRejection("HTTP $httpCode quota")) return
+                        if (tryFallbackOnSetupRejection("HTTP $httpCode quota", skipTierDowngrade = true)) return
                         listener.onError("Gemini API quota exceeded (HTTP 429). Please wait and retry.")
                         listener.onConnectionStateChanged("OFFLINE")
                         return
                     }
 
                     if (isModelOrSetupRejection(httpCode, errorMsg)) {
-                        if (tryFallbackOnSetupRejection("HTTP $httpCode: $errorMsg")) return
+                        if (tryFallbackOnSetupRejection("HTTP $httpCode: $errorMsg", skipTierDowngrade = httpCode == 404)) return
                         listener.onError("Model unavailable (HTTP $httpCode). Check Settings.")
                         listener.onConnectionStateChanged("OFFLINE")
                         return
@@ -1021,10 +1187,11 @@ class GeminiLiveWebSocket(
             activeModel = activeModel,
             voiceName = voiceName,
             systemPrompt = systemPrompt,
-            minimalMode = triedMinimalForCurrentModel.get()
+            setupTier = currentSetupTier,
+            resumptionHandle = latestResumptionHandle
         )
         val json = setup.toString()
-        Log.d(TAG, "Sending v1beta BidiSetup (model=$activeModel, bytes=${json.length}, minimal=${triedMinimalForCurrentModel.get()})")
+        Log.d(TAG, "Sending v1beta BidiSetup (model=$activeModel, tier=$currentSetupTier, bytes=${json.length}, resumable=${!latestResumptionHandle.isNullOrBlank()})")
         ws.send(json)
     }
 
@@ -1037,7 +1204,7 @@ class GeminiLiveWebSocket(
             if (errorObj != null) {
                 val errMsg = errorObj.optString("message", "Unknown Gemini Live error")
                 val errCode = errorObj.optInt("code", -1)
-                Log.e(TAG, "Gemini server error ($errCode, model=$activeModel): $errMsg")
+                Log.e(TAG, "Gemini server error ($errCode, model=$activeModel, tier=$currentSetupTier): $errMsg")
 
                 if (isApiKeyAuthError(errCode, errMsg)) {
                     stopTimers()
@@ -1050,11 +1217,22 @@ class GeminiLiveWebSocket(
                 if (!isSetupComplete.get() && (isModelOrSetupRejection(errCode, errMsg) || isQuotaError(errCode, errMsg))) {
                     stopTimers()
                     closeCurrentSocket("Switching model")
-                    if (isQuotaError(errCode, errMsg)) triedMinimalForCurrentModel.set(true)
-                    if (tryFallbackOnSetupRejection(errMsg)) return
+                    val skipTier = isQuotaError(errCode, errMsg) || errCode == 404
+                    if (tryFallbackOnSetupRejection(errMsg, skipTierDowngrade = skipTier)) return
                 }
                 listener.onError("Gemini error: $errMsg")
                 return
+            }
+
+            // 0a. Session Resumption handle updates (keep live conversation state seamlessly across drops)
+            val resumptionUpdate = json.optJSONObject("sessionResumptionUpdate")
+            if (resumptionUpdate != null) {
+                val newHandle = resumptionUpdate.optString("newHandle", "").trim()
+                val resumable = resumptionUpdate.optBoolean("resumable", false)
+                if (newHandle.isNotEmpty() && (resumable || !resumptionUpdate.has("resumable"))) {
+                    latestResumptionHandle = newHandle
+                    Log.d(TAG, "Updated Live session resumption handle (${newHandle.take(12)}...)")
+                }
             }
 
             // 0b. setupComplete handshake confirmation
@@ -1062,9 +1240,12 @@ class GeminiLiveWebSocket(
                 setupTimeoutJob?.cancel()
                 setupTimeoutJob = null
                 consecutiveNetworkFailures.set(0)
-                Log.i(TAG, "Received setupComplete from Gemini Live (model=$activeModel)")
+                Log.i(TAG, "Received setupComplete from Gemini Live (model=$activeModel, tier=$currentSetupTier)")
                 if (isSetupComplete.compareAndSet(false, true)) {
+                    val verifiedModel = activeModel
+                    val verifiedTier = currentSetupTier
                     coroutineScope?.launch(Dispatchers.Main) {
+                        listener.onActiveModelVerified(verifiedModel, verifiedTier)
                         listener.onConnectionStateChanged("LIVE")
                     }
                 }
@@ -1073,7 +1254,7 @@ class GeminiLiveWebSocket(
 
             // 0c. Server goAway warning
             if (json.has("goAway")) {
-                Log.i(TAG, "Received goAway from Gemini Live -> proactively renewing connection")
+                Log.i(TAG, "Received goAway from Gemini Live -> proactively renewing connection with session resumption")
                 webSocket?.close(1000, "GoAway renewal")
                 return
             }
@@ -1233,8 +1414,7 @@ class GeminiLiveWebSocket(
         if (!isConnected.get() || !isSetupComplete.get() || pcm16k.isEmpty()) return
         try {
             val base64Audio = Base64.encodeToString(pcm16k, Base64.NO_WRAP)
-            val json = "{\"realtimeInput\":{\"audio\":{\"mimeType\":\"audio/pcm;rate=16000\",\"data\":\"$base64Audio\"}}}"
-            webSocket?.send(json)
+            webSocket?.send(buildAudioInputPayload(base64Audio))
         } catch (e: Exception) {
             Log.e(TAG, "Error sending audio chunk: ${e.message}")
         }
@@ -1246,8 +1426,7 @@ class GeminiLiveWebSocket(
         if (!isConnected.get() || !isSetupComplete.get() || jpegBytes.isEmpty()) return
         try {
             val base64Image = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-            val json = "{\"realtimeInput\":{\"video\":{\"mimeType\":\"image/jpeg\",\"data\":\"$base64Image\"}}}"
-            val sent = webSocket?.send(json) ?: false
+            val sent = webSocket?.send(buildVideoInputPayload(base64Image)) ?: false
             mediaChunksSent++
             if (mediaChunksSent % 10 == 1) {
                 Log.i(TAG, "Sent video frame #$mediaChunksSent to Gemini Live (sent=$sent, size=${jpegBytes.size / 1024} KB)")

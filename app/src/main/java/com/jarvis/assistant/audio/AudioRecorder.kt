@@ -35,6 +35,10 @@ class AudioRecorder(
     private val isRecording = AtomicBoolean(false)
     val isMuted = AtomicBoolean(false)
 
+    @Volatile
+    var isHardwareAecActive: Boolean = false
+        private set
+
     @SuppressLint("MissingPermission")
     fun start(scope: CoroutineScope): Boolean {
         if (isRecording.get()) return true
@@ -87,13 +91,16 @@ class AudioRecorder(
             }
 
             val sessionId = record.audioSessionId
+            isHardwareAecActive = false
             if (AcousticEchoCanceler.isAvailable()) {
                 try {
                     echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply {
                         enabled = true
                     }
-                    Log.i(TAG, "Hardware AcousticEchoCanceler enabled on session $sessionId")
+                    isHardwareAecActive = echoCanceler?.enabled == true
+                    Log.i(TAG, "Hardware AcousticEchoCanceler enabled=$isHardwareAecActive on session $sessionId")
                 } catch (e: Exception) {
+                    isHardwareAecActive = false
                     Log.w(TAG, "Failed to enable AcousticEchoCanceler: ${e.message}")
                 }
             }
@@ -172,6 +179,7 @@ class AudioRecorder(
         } catch (e: Exception) {
             Log.e(TAG, "Error releasing audio effects: ${e.message}")
         } finally {
+            isHardwareAecActive = false
             echoCanceler = null
             noiseSuppressor = null
             automaticGainControl = null

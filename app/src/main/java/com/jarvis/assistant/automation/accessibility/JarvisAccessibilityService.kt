@@ -1887,6 +1887,109 @@ class JarvisAccessibilityService : AccessibilityService() {
         } ?: false
     }
 
+    suspend fun performLongPressAtRectVerified(rect: Rect, timeoutMs: Long = 1400L): Boolean {
+        if (rect.width() <= 0 || rect.height() <= 0) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val cx = rect.exactCenterX()
+        val cy = rect.exactCenterY()
+        return withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                try {
+                    val path = Path().apply { moveTo(cx, cy) }
+                    val gesture = GestureDescription.Builder()
+                        .addStroke(GestureDescription.StrokeDescription(path, 0, 650))
+                        .build()
+                    val callback = object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(true)
+                        }
+
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(false)
+                        }
+                    }
+                    val dispatched = dispatchGesture(gesture, callback, handler)
+                    if (!dispatched && cont.isActive) cont.resume(false)
+                } catch (e: Exception) {
+                    Log.w(TAG, "performLongPressAtRectVerified error: ${e.message}")
+                    if (cont.isActive) cont.resume(false)
+                }
+            }
+        } ?: false
+    }
+
+    suspend fun performNormalizedGesture(
+        action: String,
+        normX: Int,
+        normY: Int,
+        normEndX: Int? = null,
+        normEndY: Int? = null,
+        durationMs: Long? = null
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat().coerceAtLeast(1f)
+        val h = dm.heightPixels.toFloat().coerceAtLeast(1f)
+
+        val sx = ((normX.coerceIn(0, 1000) / 1000f) * w).coerceIn(1f, w - 1f)
+        val sy = ((normY.coerceIn(0, 1000) / 1000f) * h).coerceIn(1f, h - 1f)
+        val ex = (((normEndX ?: normX).coerceIn(0, 1000) / 1000f) * w).coerceIn(1f, w - 1f)
+        val ey = (((normEndY ?: normY).coerceIn(0, 1000) / 1000f) * h).coerceIn(1f, h - 1f)
+
+        val normalizedAction = action.trim().lowercase()
+        val strokeDuration = when (normalizedAction) {
+            "long_press" -> (durationMs ?: 650L).coerceIn(450L, 1800L)
+            "swipe" -> (durationMs ?: 380L).coerceIn(120L, 1500L)
+            else -> (durationMs ?: 60L).coerceIn(30L, 300L)
+        }
+
+        suspend fun dispatchSingle(path: Path, dur: Long): Boolean {
+            return withTimeoutOrNull(dur + 800L) {
+                suspendCancellableCoroutine { cont ->
+                    try {
+                        val gesture = GestureDescription.Builder()
+                            .addStroke(GestureDescription.StrokeDescription(path, 0, dur))
+                            .build()
+                        val cb = object : GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(true)
+                            }
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(false)
+                            }
+                        }
+                        val ok = dispatchGesture(gesture, cb, handler)
+                        if (!ok && cont.isActive) cont.resume(false)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "performNormalizedGesture error: ${e.message}")
+                        if (cont.isActive) cont.resume(false)
+                    }
+                }
+            } ?: false
+        }
+
+        return when (normalizedAction) {
+            "swipe" -> {
+                val path = Path().apply {
+                    moveTo(sx, sy)
+                    lineTo(ex, ey)
+                }
+                dispatchSingle(path, strokeDuration)
+            }
+            "double_tap" -> {
+                val p1 = Path().apply { moveTo(sx, sy) }
+                val first = dispatchSingle(p1, 50L)
+                kotlinx.coroutines.delay(90L)
+                val p2 = Path().apply { moveTo(sx, sy) }
+                first && dispatchSingle(p2, 50L)
+            }
+            else -> {
+                val path = Path().apply { moveTo(sx, sy) }
+                dispatchSingle(path, strokeDuration)
+            }
+        }
+    }
+
     fun performSmartScroll(direction: String, distance: String = "small"): Boolean {
         val dm = resources.displayMetrics
         val width = dm.widthPixels.toFloat()

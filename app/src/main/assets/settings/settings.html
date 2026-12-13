@@ -180,6 +180,51 @@
   .btn-row{display:flex; gap:12px;}
   .btn-row .btn{flex:1;}
 
+  /* API & Connection Telemetry Card */
+  .api-diag-header{display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px;}
+  .api-diag-badge{display:flex; align-items:center; gap:8px; font-weight:700; font-size:.92rem; color:var(--ink); min-width:0;}
+  .api-diag-dot{width:10px; height:10px; border-radius:50%; background:var(--amber); box-shadow:0 0 8px var(--amber); flex-shrink:0;}
+  .api-diag-dot.ok{background:var(--green); box-shadow:0 0 10px var(--green);}
+  .api-diag-dot.err{background:var(--red); box-shadow:0 0 10px var(--red);}
+  .api-diag-ping{font-size:.76rem; font-weight:600; color:var(--cyan); white-space:nowrap;}
+  .api-diag-models{font-size:.76rem; line-height:1.48; color:var(--ink-dim); margin-bottom:14px; word-break:break-word;}
+  .api-diag-models b{color:var(--ink); font-weight:600;}
+  .api-pill-btn{
+    display:inline-flex; align-items:center; justify-content:center; gap:8px;
+    padding:10px 18px; border-radius:999px; font-size:.82rem; font-weight:600;
+    color:var(--cyan); background:rgba(56,189,248,.10); border:1px solid rgba(56,189,248,.48);
+    cursor:pointer; transition:all 0.15s;
+  }
+  .api-pill-btn:active{transform:scale(0.96); background:rgba(56,189,248,.22);}
+  .api-pill-btn.secondary{
+    color:var(--ink-dim); background:rgba(255,255,255,.04); border-color:var(--line-bright);
+  }
+  .api-subcard-title{font-size:.94rem; font-weight:700; color:var(--ink); margin-bottom:3px;}
+  .api-subcard-sub{font-size:.76rem; color:var(--ink-faint); margin-bottom:12px; line-height:1.4;}
+  .engine-radio-group{display:flex; flex-direction:column;}
+  .engine-radio-item{
+    display:flex; align-items:center; gap:12px; padding:13px 2px;
+    border-bottom:1px solid var(--line); cursor:pointer;
+  }
+  .engine-radio-item:last-child{border-bottom:none; padding-bottom:4px;}
+  .engine-radio-item:first-child{padding-top:4px;}
+  .engine-radio-circle{
+    width:20px; height:20px; border-radius:50%; border:2px solid var(--ink-dim);
+    display:flex; align-items:center; justify-content:center; flex-shrink:0; transition:all 0.15s;
+  }
+  .engine-radio-item.active .engine-radio-circle{border-color:var(--cyan); box-shadow:0 0 8px rgba(56,189,248,.4);}
+  .engine-radio-dot{width:10px; height:10px; border-radius:50%; background:var(--cyan); opacity:0; transform:scale(0.4); transition:all 0.15s;}
+  .engine-radio-item.active .engine-radio-dot{opacity:1; transform:scale(1);}
+  .engine-radio-label{font-size:.88rem; font-weight:500; color:var(--ink); line-height:1.35;}
+  .engine-radio-item.active .engine-radio-label{font-weight:700; color:var(--ink);}
+  .save-bottom-btn{
+    width:100%; margin-top:22px; padding:15px 20px; border-radius:999px; border:none;
+    background:linear-gradient(90deg, #6b8cff, #7c9bff); color:#ffffff;
+    font-family:var(--sans); font-size:.96rem; font-weight:700; letter-spacing:.02em;
+    box-shadow:0 10px 26px rgba(107,140,255,.35); cursor:pointer; transition:transform 0.15s;
+  }
+  .save-bottom-btn:active{transform:scale(0.98);}
+
   /* voice pills */
   .voice-row{display:flex; gap:9px; flex-wrap:wrap;}
   .voice-pill{
@@ -408,44 +453,95 @@
     </div>
   </div>
 
-  <!-- 1. API KEY -->
+  <!-- 1 & 2. API & CONNECTION (Live Discovery, Latency & Auto-Best Engine) -->
   <div class="section">
     <div class="section-head">
       <div class="sec-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#2be7ff" stroke-width="2"><circle cx="7" cy="15" r="4"/><path d="M9 13l9-9 3 3-9 9M15 7l3 3"/></svg></div>
-      <h2>API Key</h2>
+      <div>
+        <h2>API &amp; Connection</h2>
+        <div style="font-size:.74rem; color:var(--ink-faint); margin-top:1px;">Gemini Live WebSocket &amp; Engine</div>
+      </div>
     </div>
-    <div class="panel">
-      <span class="field-label">GEMINI API KEY</span>
+
+    <!-- Verification & Live Discovery Telemetry Card -->
+    <div class="panel" style="margin-bottom:14px;">
+      <div class="api-diag-header">
+        <div class="api-diag-badge">
+          <span class="api-diag-dot" id="apiDiagDot"></span>
+          <span id="apiDiagTitle">NOT VERIFIED</span>
+        </div>
+        <span class="api-diag-ping" id="apiDiagPing">Tap Test below</span>
+      </div>
+      <div class="api-diag-models" id="apiDiagModels">
+        Live Voice: Auto-Best (gemini-4-live, gemini-3.8-live, gemini-3.1-flash-live-preview, gemini-2.5-flash-native-audio-latest)
+      </div>
+      <button class="api-pill-btn" id="btnTestConn" onclick="testGeminiConnection()">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 12v3M8 8v8M12 4v16M16 8v8M20 12v3"/></svg>
+        <span id="btnTestConnText">Test Connection &amp; Latency</span>
+      </button>
+    </div>
+
+    <!-- API Credentials Card -->
+    <div class="panel" style="margin-bottom:14px;">
+      <div class="api-subcard-title">Gemini API Key</div>
+      <div class="api-subcard-sub">Direct authorization key from Google AI Studio</div>
       <div class="input-icon-wrap">
-        <input class="hud-input" id="apiKeyInput" type="password" placeholder="Paste Gemini API Key (AI Studio)" oninput="updateKeyStatus()">
+        <input class="hud-input" id="apiKeyInput" type="password" placeholder="AIzaSy..." oninput="updateKeyStatus()">
         <span class="eye" onclick="togglePasswordVisibility('apiKeyInput', this)">
           <svg id="eyeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/>
           </svg>
         </span>
       </div>
-      <div class="link-row">
-        <span class="text-link" onclick="pasteApiKey()">Paste from clipboard</span>
-        <button class="btn btn-solid" style="padding:7px 14px; font-size:.74rem;" onclick="testGeminiConnection()">TEST CONNECTION</button>
+      <div class="link-row" style="justify-content:flex-start; gap:10px; margin-top:12px;">
+        <button class="api-pill-btn" style="padding:8px 16px; font-size:.78rem;" onclick="pasteApiKey()">Paste Clipboard</button>
+        <button class="api-pill-btn secondary" style="padding:8px 16px; font-size:.78rem;" onclick="clearApiKey()">Clear</button>
       </div>
       <div class="status-line" id="apiKeyStatus" style="margin-top:10px;">● Not Set</div>
     </div>
-  </div>
 
-  <!-- 2. AI MODEL -->
-  <div class="section">
-    <div class="section-head">
-      <div class="sec-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#2be7ff" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.4" fill="#2be7ff"/><circle cx="15" cy="9" r="1.4" fill="#2be7ff"/><path d="M8 15h8"/></svg></div>
-      <h2>AI Model (Live Multimodal)</h2>
-    </div>
-    <div class="panel">
-      <div class="select-wrap">
-        <select class="hud-select" id="modelSelect">
-          <option value="models/gemini-3.1-flash-live-preview">Gemini 3.1 Flash Live (Latest Multimodal — Default)</option>
-          <option value="models/gemini-2.5-flash-native-audio-preview-12-2025">Gemini 2.5 Flash Native Audio (Dec 2025 Fallback)</option>
-          <option value="models/gemini-2.5-flash-native-audio-preview-09-2025">Gemini 2.5 Flash Native Audio (Sep 2025 Fallback)</option>
-        </select>
+    <!-- Model Engine Card -->
+    <div class="panel" style="margin-bottom:14px;">
+      <span class="field-label" style="margin-bottom:10px;">MODEL ENGINE (NATIVE FULL-DUPLEX LIVE)</span>
+      <div class="engine-radio-group" id="engineRadioGroup">
+        <div class="engine-radio-item active" data-model="auto_best" onclick="selectEngineModel('auto_best')">
+          <span class="engine-radio-circle"><span class="engine-radio-dot"></span></span>
+          <span class="engine-radio-label" id="autoBestRadioLabel">Auto-Best Live Engine (gemini-4-live + Smart Failover • Recommended)</span>
+        </div>
+        <div class="engine-radio-item" data-model="models/gemini-4-live-translate" onclick="selectEngineModel('models/gemini-4-live-translate')">
+          <span class="engine-radio-circle"><span class="engine-radio-dot"></span></span>
+          <span class="engine-radio-label">gemini-4-live-translate (Real-Time Voice Translation)</span>
+        </div>
+        <div class="engine-radio-item" data-model="models/gemini-3.5-transcribe-live" onclick="selectEngineModel('models/gemini-3.5-transcribe-live')">
+          <span class="engine-radio-circle"><span class="engine-radio-dot"></span></span>
+          <span class="engine-radio-label">gemini-3.5-transcribe-live (Live Audio Transcription)</span>
+        </div>
       </div>
+
+      <div class="field" style="margin-top:14px; margin-bottom:0; padding-top:12px; border-top:1px solid var(--line);">
+        <span class="field-label">MANUAL MODEL LOCK (OPTIONAL OVERRIDE)</span>
+        <div class="select-wrap">
+          <select class="hud-select" id="modelSelect" onchange="onManualModelDropdownChange()">
+            <option value="auto_best">Auto-Best Live Engine (Smart Failover • Recommended)</option>
+            <option value="models/gemini-4-live">gemini-4-live</option>
+            <option value="models/gemini-3.8-live">gemini-3.8-live</option>
+            <option value="models/gemini-3.8-live-extended-thinking">gemini-3.8-live-extended-thinking</option>
+            <option value="models/gemini-3.1-flash-live-preview">gemini-3.1-flash-live-preview</option>
+            <option value="models/gemini-2.5-flash-native-audio-latest">gemini-2.5-flash-native-audio-latest</option>
+            <option value="models/gemini-2.5-flash-native-audio-preview-12-2025">gemini-2.5-flash-native-audio-preview-12-2025</option>
+            <option value="models/gemini-2.5-flash-native-audio-preview-09-2025">gemini-2.5-flash-native-audio-preview-09-2025</option>
+            <option value="models/gemini-4-live-translate">gemini-4-live-translate</option>
+            <option value="models/gemini-3.5-transcribe-live">gemini-3.5-transcribe-live</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <!-- Custom Gateway Endpoint (Optional) -->
+    <div class="panel">
+      <div class="api-subcard-title">Custom Gateway URL</div>
+      <div class="api-subcard-sub">Override standard Google endpoint with your proxy or relay (leave empty for default)</div>
+      <input class="hud-input" id="customGatewayInput" type="url" placeholder="https://generativelanguage.googleapis.com (optional)">
     </div>
   </div>
 
@@ -704,6 +800,19 @@
       <div style="border-top:1px solid rgba(43,231,255,0.12); padding-top:12px;">
         <div class="switch-row" style="margin-bottom:8px;">
           <div class="switch-label">
+            <span class="switch-title">Proactive Continuous Screen Vision</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="switchProactiveScreenVision" checked>
+            <span class="slider"></span>
+          </label>
+        </div>
+        <p class="desc" style="margin-bottom:14px;">Streams Screen Share continuously in full-duplex mode so Jarvis proactively alerts you to important popups, errors, and live UI changes.</p>
+      </div>
+
+      <div style="border-top:1px solid rgba(43,231,255,0.12); padding-top:12px;">
+        <div class="switch-row" style="margin-bottom:8px;">
+          <div class="switch-label">
             <span class="switch-title">Quiet Hours (11 PM – 7 AM)</span>
           </div>
           <label class="switch">
@@ -752,6 +861,7 @@
     </div>
   </div>
 
+  <button class="save-bottom-btn" onclick="saveAll()">Save &amp; Apply Configuration</button>
   <footer class="spacer"></footer>
 </div>
 
@@ -762,6 +872,7 @@
   let selectedVoice = "Orus";
   let selectedPersona = "Jarvis";
   let selectedThemeMode = "system";
+  let selectedEngineModel = "auto_best";
 
   const PERSONA_VOICE_MAP = {
     "Jarvis": "Orus",
@@ -886,39 +997,183 @@
       statusEl.textContent = '● Incomplete Key';
       statusEl.className = 'status-line warn';
     } else {
-      statusEl.textContent = '● Key Configured (Tap Test Connection to verify)';
+      statusEl.textContent = '● Key Configured (Tap Test Connection & Latency to discover Live models)';
       statusEl.className = 'status-line ok';
+    }
+  }
+
+  function clearApiKey(){
+    document.getElementById('apiKeyInput').value = '';
+    updateKeyStatus();
+    showToast("API key cleared");
+  }
+
+  function normalizeEngineModelVal(raw){
+    if (!raw || raw === 'auto_best') return 'auto_best';
+    return raw.startsWith('models/') ? raw : ('models/' + raw);
+  }
+
+  function selectEngineModel(modelVal){
+    const normalized = normalizeEngineModelVal(modelVal);
+    selectedEngineModel = normalized;
+
+    document.querySelectorAll('#engineRadioGroup .engine-radio-item').forEach(item => {
+      if (item.getAttribute('data-model') === normalized) {
+        item.classList.add('active');
+      } else {
+        item.classList.remove('active');
+      }
+    });
+
+    const sel = document.getElementById('modelSelect');
+    if (sel) {
+      let found = false;
+      for (let i = 0; i < sel.options.length; i++) {
+        if (sel.options[i].value === normalized) {
+          sel.selectedIndex = i;
+          found = true;
+          break;
+        }
+      }
+      if (!found && normalized !== 'auto_best') {
+        const opt = document.createElement('option');
+        opt.value = normalized;
+        opt.textContent = normalized.replace('models/', '');
+        sel.appendChild(opt);
+        sel.value = normalized;
+      }
+    }
+  }
+
+  function onManualModelDropdownChange(){
+    const sel = document.getElementById('modelSelect');
+    if (sel) {
+      selectEngineModel(sel.value);
+    }
+  }
+
+  function populateDiscoveredModels(liveModels, deepBrainModels, verifiedModel, pingMs){
+    const diagDot = document.getElementById('apiDiagDot');
+    const diagTitle = document.getElementById('apiDiagTitle');
+    const diagPing = document.getElementById('apiDiagPing');
+    const diagModels = document.getElementById('apiDiagModels');
+    const autoLabel = document.getElementById('autoBestRadioLabel');
+
+    const liveList = Array.isArray(liveModels) ? liveModels.filter(Boolean) : [];
+    const deepList = Array.isArray(deepBrainModels) ? deepBrainModels.filter(Boolean) : [];
+    const bestLive = verifiedModel || liveList[0] || 'gemini-4-live';
+
+    if (autoLabel) {
+      autoLabel.textContent = 'Auto-Best Live Engine (' + bestLive + ' + Smart Failover • Recommended)';
+    }
+
+    if (verifiedModel) {
+      if (diagDot) diagDot.className = 'api-diag-dot ok';
+      if (diagTitle) diagTitle.textContent = 'VERIFIED • ' + verifiedModel;
+    }
+
+    if (pingMs && pingMs > 0 && diagPing) {
+      const countText = liveList.length > 0 ? (' • ' + liveList.length + ' Live') : '';
+      diagPing.textContent = 'Ping: ' + pingMs + 'ms' + countText;
+    }
+
+    if (diagModels && (liveList.length > 0 || deepList.length > 0)) {
+      let html = '';
+      if (liveList.length > 0) {
+        html += '<div><b>Live Voice:</b> ' + liveList.join(', ') + '</div>';
+      }
+      if (deepList.length > 0) {
+        html += '<div style="margin-top:4px;"><b>Deep Brain:</b> ' + deepList.join(', ') + '</div>';
+      }
+      diagModels.innerHTML = html;
+    }
+
+    // Add newly discovered live models into the manual override select
+    const sel = document.getElementById('modelSelect');
+    if (sel && liveList.length > 0) {
+      const existing = new Set(Array.from(sel.options).map(o => o.value));
+      liveList.forEach(shortId => {
+        const fullId = normalizeEngineModelVal(shortId);
+        if (!existing.has(fullId)) {
+          const opt = document.createElement('option');
+          opt.value = fullId;
+          opt.textContent = shortId;
+          sel.appendChild(opt);
+          existing.add(fullId);
+        }
+      });
+      selectEngineModel(selectedEngineModel);
     }
   }
 
   function testGeminiConnection(){
     const key = document.getElementById('apiKeyInput').value.trim();
-    const model = document.getElementById('modelSelect').value;
+    const gatewayUrl = (document.getElementById('customGatewayInput')?.value || '').trim();
     const statusEl = document.getElementById('apiKeyStatus');
+    const btnText = document.getElementById('btnTestConnText');
+    const diagDot = document.getElementById('apiDiagDot');
+    const diagTitle = document.getElementById('apiDiagTitle');
+    const diagPing = document.getElementById('apiDiagPing');
+
     if (!key) {
       statusEl.textContent = '● Enter your Gemini API Key first';
       statusEl.className = 'status-line warn';
       showToast("Please enter a Gemini API key");
       return;
     }
-    statusEl.textContent = '● Testing Gemini Live WebSocket...';
+    if (btnText) btnText.textContent = 'Probing Live Models & Latency...';
+    if (diagDot) diagDot.className = 'api-diag-dot';
+    if (diagTitle) diagTitle.textContent = 'DISCOVERING & TESTING...';
+    if (diagPing) diagPing.textContent = '...';
+    statusEl.textContent = '● Discovering /v1beta/models & testing Live WebSocket...';
     statusEl.className = 'status-line';
-    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.testGeminiConnection) {
-      window.JarvisSettingsBridge.testGeminiConnection(key, model);
+
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.testGeminiConnectionWithGateway) {
+      window.JarvisSettingsBridge.testGeminiConnectionWithGateway(key, selectedEngineModel, gatewayUrl);
+    } else if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.testGeminiConnection) {
+      window.JarvisSettingsBridge.testGeminiConnection(key, selectedEngineModel);
+    }
+  }
+
+  function onGeminiConnectionTestedJson(rawJson){
+    let diag = rawJson;
+    if (typeof rawJson === 'string') {
+      try { diag = JSON.parse(rawJson); } catch(e) { diag = { success: false, message: rawJson }; }
+    }
+    const statusEl = document.getElementById('apiKeyStatus');
+    const btnText = document.getElementById('btnTestConnText');
+    const diagDot = document.getElementById('apiDiagDot');
+    const diagTitle = document.getElementById('apiDiagTitle');
+    const diagPing = document.getElementById('apiDiagPing');
+    if (btnText) btnText.textContent = 'Test Connection & Latency';
+
+    populateDiscoveredModels(
+      diag.liveVoiceModels || [],
+      diag.deepBrainModels || [],
+      diag.success ? (diag.activeModel || '') : '',
+      diag.pingMs || 0
+    );
+
+    if (diag.success) {
+      if (diagDot) diagDot.className = 'api-diag-dot ok';
+      if (diagTitle) diagTitle.textContent = 'VERIFIED • ' + (diag.activeModel || 'gemini-4-live');
+      const liveCount = (diag.liveVoiceModels || []).length;
+      if (diagPing) diagPing.textContent = 'Ping: ' + (diag.pingMs || 0) + 'ms' + (liveCount > 0 ? (' • ' + liveCount + ' Live') : '');
+      statusEl.textContent = '✓ ' + (diag.message || 'Verified') + ' (' + (diag.pingMs || 0) + 'ms)';
+      statusEl.className = 'status-line ok';
+      showToast('Verified ' + (diag.activeModel || 'Gemini Live') + ' (' + (diag.pingMs || 0) + 'ms)');
+    } else {
+      if (diagDot) diagDot.className = 'api-diag-dot err';
+      if (diagTitle) diagTitle.textContent = 'CONNECTION FAILED';
+      if (diagPing) diagPing.textContent = diag.pingMs ? ('Ping: ' + diag.pingMs + 'ms') : 'Failed';
+      statusEl.textContent = '⚠ ' + (diag.message || 'Connection rejected');
+      statusEl.className = 'status-line err';
+      showToast('Connection failed: ' + (diag.message || 'Check key'));
     }
   }
 
   function onGeminiConnectionTested(isValid, message){
-    const statusEl = document.getElementById('apiKeyStatus');
-    if (isValid) {
-      statusEl.textContent = '✓ ' + message;
-      statusEl.className = 'status-line ok';
-      showToast("Gemini Live Connected!");
-    } else {
-      statusEl.textContent = '⚠ ' + message;
-      statusEl.className = 'status-line err';
-      showToast("Connection failed: " + message);
-    }
+    onGeminiConnectionTestedJson({ success: isValid, message: message, activeModel: '', pingMs: 0, liveVoiceModels: [], deepBrainModels: [] });
   }
 
   function updateYtStatus(){
@@ -1088,15 +1343,21 @@
       document.getElementById('apiKeyInput').value = data.apiKey;
       updateKeyStatus();
     }
-    if (data.model) {
-      const sel = document.getElementById('modelSelect');
-      for (let i = 0; i < sel.options.length; i++) {
-        if (sel.options[i].value === data.model) {
-          sel.selectedIndex = i;
-          break;
-        }
-      }
+    if (data.customGatewayUrl !== undefined) {
+      const gwEl = document.getElementById('customGatewayInput');
+      if (gwEl) gwEl.value = data.customGatewayUrl || '';
     }
+    if (data.model) {
+      selectEngineModel(data.model);
+    } else {
+      selectEngineModel('auto_best');
+    }
+    populateDiscoveredModels(
+      data.discoveredLiveModels || [],
+      data.discoveredDeepBrainModels || [],
+      data.lastVerifiedModel || '',
+      data.lastPingMs || 0
+    );
     if (data.themeMode) {
       selectedThemeMode = data.themeMode;
       syncThemePills(data.themeMode);
@@ -1127,6 +1388,9 @@
     if (data.proactiveFollowUpEnabled !== undefined) {
       document.getElementById('switchProactiveFollowUp').checked = !!data.proactiveFollowUpEnabled;
     }
+    if (data.proactiveScreenVisionEnabled !== undefined) {
+      document.getElementById('switchProactiveScreenVision').checked = !!data.proactiveScreenVisionEnabled;
+    }
     if (data.quietHoursEnabled !== undefined) {
       document.getElementById('switchQuietHours').checked = !!data.quietHoursEnabled;
     }
@@ -1145,7 +1409,8 @@
   function saveAll(){
     const payload = {
       apiKey: document.getElementById('apiKeyInput').value.trim(),
-      model: document.getElementById('modelSelect').value,
+      model: selectedEngineModel || document.getElementById('modelSelect').value || 'auto_best',
+      customGatewayUrl: (document.getElementById('customGatewayInput')?.value || '').trim(),
       voice: selectedVoice,
       themeMode: selectedThemeMode,
       personality: selectedPersona,
@@ -1155,6 +1420,7 @@
       notificationVerbalEnabled: document.getElementById('switchNotificationVerbal').checked,
       dailyBriefingEnabled: document.getElementById('switchDailyBriefing').checked,
       proactiveFollowUpEnabled: document.getElementById('switchProactiveFollowUp').checked,
+      proactiveScreenVisionEnabled: document.getElementById('switchProactiveScreenVision').checked,
       quietHoursEnabled: document.getElementById('switchQuietHours').checked,
       youtubeEnabled: document.getElementById('switchYouTube').checked,
       youtubeApiKey: document.getElementById('ytApiKeyInput').value.trim()

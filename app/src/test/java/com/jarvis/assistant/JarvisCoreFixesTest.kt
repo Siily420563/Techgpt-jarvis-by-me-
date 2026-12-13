@@ -31,18 +31,23 @@ class JarvisCoreFixesTest {
 
     @Test
     fun verifiedMultimodalLiveModelsAndFourPersonasAreConfigured() {
+        assertEquals("auto_best", GeminiConstants.ENGINE_MODE_AUTO_BEST)
+        assertEquals(GeminiConstants.ENGINE_MODE_AUTO_BEST, GeminiConstants.DEFAULT_ENGINE_MODE)
+        assertEquals("models/gemini-4-live", GeminiConstants.MODEL_GEMINI_4_LIVE)
+        assertEquals("models/gemini-3.8-live", GeminiConstants.MODEL_GEMINI_3_8_LIVE)
         assertEquals("models/gemini-3.1-flash-live-preview", GeminiConstants.MODEL_GEMINI_3_1_FLASH_LIVE)
-        assertEquals(GeminiConstants.MODEL_GEMINI_3_1_FLASH_LIVE, GeminiConstants.DEFAULT_MODEL)
-        assertEquals(GeminiConstants.MODEL_GEMINI_3_1_FLASH_LIVE, GeminiConstants.SUPPORTED_MODELS.first())
-        assertTrue(GeminiConstants.SUPPORTED_MODELS.contains(GeminiConstants.MODEL_GEMINI_2_5_NATIVE_AUDIO))
-        assertTrue(GeminiConstants.SUPPORTED_MODELS.contains(GeminiConstants.MODEL_GEMINI_2_5_NATIVE_AUDIO_FALLBACK))
-
-        // No fake / non-existent model IDs may exist in SUPPORTED_MODELS
-        assertTrue(GeminiConstants.SUPPORTED_MODELS.none {
-            it.contains("hydrogen", ignoreCase = true) ||
-                it.contains("gemini-4", ignoreCase = true) ||
-                it.contains("gemini-3.8", ignoreCase = true)
-        })
+        assertEquals(GeminiConstants.MODEL_GEMINI_4_LIVE, GeminiConstants.AUTO_BEST_RANKED_LIVE_MODELS.first())
+        assertTrue(GeminiConstants.AUTO_BEST_RANKED_LIVE_MODELS.contains(GeminiConstants.MODEL_GEMINI_3_8_LIVE))
+        assertTrue(GeminiConstants.AUTO_BEST_RANKED_LIVE_MODELS.contains(GeminiConstants.MODEL_GEMINI_3_1_FLASH_LIVE))
+        assertTrue(GeminiConstants.AUTO_BEST_RANKED_LIVE_MODELS.contains(GeminiConstants.MODEL_GEMINI_2_5_NATIVE_AUDIO_LATEST))
+        assertTrue(GeminiConstants.AUTO_BEST_RANKED_LIVE_MODELS.contains(GeminiConstants.MODEL_GEMINI_2_5_NATIVE_AUDIO))
+        assertTrue(GeminiConstants.AUTO_BEST_RANKED_LIVE_MODELS.contains(GeminiConstants.MODEL_GEMINI_2_5_NATIVE_AUDIO_FALLBACK))
+        assertTrue(GeminiConstants.SUPPORTED_MODELS.contains(GeminiConstants.MODEL_GEMINI_4_LIVE_TRANSLATE))
+        assertTrue(GeminiConstants.SUPPORTED_MODELS.contains(GeminiConstants.MODEL_GEMINI_3_5_TRANSCRIBE_LIVE))
+        assertTrue(GeminiConstants.isValidModelSelection("auto_best"))
+        assertTrue(GeminiConstants.isValidModelSelection("gemini-4-live"))
+        assertTrue(GeminiConstants.isValidModelSelection("models/gemini-5-live-preview"))
+        assertFalse(GeminiConstants.isValidModelSelection("models/gemini-4-hydrogen"))
 
         // 4 living personas with distinct voices
         assertEquals(GeminiConstants.PERSONA_JARVIS, GeminiConstants.DEFAULT_PERSONA)
@@ -55,25 +60,112 @@ class JarvisCoreFixesTest {
     }
 
     @Test
-    fun geminiLiveSetupPayloadUsesStrictV1BetaCamelCaseAndZeroEmptyPropertiesObjects() {
-        val payload = com.jarvis.assistant.network.GeminiLiveWebSocket.buildSetupPayload(
-            activeModel = GeminiConstants.DEFAULT_MODEL,
+    fun liveModelDiscoveryRanksLatestLiveModelsAndSeparatesDeepBrain() {
+        val sampleResponse = """
+            {
+              "models": [
+                {"name": "models/gemini-2.5-flash-native-audio-preview-09-2025", "supportedGenerationMethods": ["bidiGenerateContent"]},
+                {"name": "models/gemini-3.5-transcribe-live", "supportedGenerationMethods": ["bidiGenerateContent"]},
+                {"name": "models/gemini-4-live-translate", "supportedGenerationMethods": ["bidiGenerateContent"]},
+                {"name": "models/gemini-3.1-flash-live-preview", "supportedGenerationMethods": ["bidiGenerateContent"]},
+                {"name": "models/gemini-4-live", "supportedGenerationMethods": ["bidiGenerateContent"]},
+                {"name": "models/gemini-3.8-live", "supportedGenerationMethods": ["bidiGenerateContent"]},
+                {"name": "models/gemini-3.8-live-extended-thinking", "supportedGenerationMethods": ["bidiGenerateContent"]},
+                {"name": "models/gemini-2.5-flash-native-audio-latest", "supportedGenerationMethods": ["bidiGenerateContent"]},
+                {"name": "models/gemini-4-hydrogen", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-4-neon", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]}
+              ]
+            }
+        """.trimIndent()
+
+        val result = com.jarvis.assistant.network.LiveModelDiscoveryClient.parseModelsResponse(sampleResponse, latencyMs = 312L)
+        assertTrue(result.success)
+        assertEquals(312L, result.latencyMs)
+        assertEquals(8, result.liveVoiceModels.size)
+        assertEquals("models/gemini-4-live", result.rankedAutoBestChain.first())
+        assertEquals("models/gemini-3.8-live", result.rankedAutoBestChain[1])
+        assertEquals("models/gemini-3.8-live-extended-thinking", result.rankedAutoBestChain[2])
+        assertEquals("models/gemini-3.1-flash-live-preview", result.rankedAutoBestChain[3])
+        // Specialized translate/transcribe models should stay out of general Auto-Best conversational chain
+        assertFalse(result.rankedAutoBestChain.contains("models/gemini-4-live-translate"))
+        assertFalse(result.rankedAutoBestChain.contains("models/gemini-3.5-transcribe-live"))
+        // Deep brain reasoning models separated cleanly
+        assertEquals(listOf("gemini-4-hydrogen", "gemini-4-neon", "gemini-3.5-flash-lite"), result.deepBrainModels)
+    }
+
+    @Test
+    fun gatewayUrlNormalizationBuildsValidRestAndWebSocketUrls() {
+        val client = com.jarvis.assistant.network.LiveModelDiscoveryClient
+        assertEquals(
+            "https://generativelanguage.googleapis.com",
+            client.normalizeGatewayBaseUrl("")
+        )
+        assertEquals(
+            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=TESTKEY",
+            client.buildLiveWebSocketUrl("TESTKEY", "")
+        )
+        assertEquals(
+            "https://my-proxy.example.com",
+            client.normalizeGatewayBaseUrl("https://my-proxy.example.com/v1beta/models/")
+        )
+        assertEquals(
+            "wss://my-proxy.example.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=TESTKEY",
+            client.buildLiveWebSocketUrl("TESTKEY", "https://my-proxy.example.com/")
+        )
+        assertEquals(
+            "wss://relay.example.com/ws/custom?key=TESTKEY",
+            client.buildLiveWebSocketUrl("TESTKEY", "wss://relay.example.com/ws/custom")
+        )
+    }
+
+    @Test
+    fun geminiLiveSetupPayloadSupportsFullNativeStreamingAndCompatTiersWithValidSchema() {
+        val fullPayload = com.jarvis.assistant.network.GeminiLiveWebSocket.buildSetupPayload(
+            activeModel = GeminiConstants.MODEL_GEMINI_4_LIVE,
             voiceName = "Orus",
             systemPrompt = "You are J.A.R.V.I.S.",
-            minimalMode = false
+            setupTier = com.jarvis.assistant.network.GeminiLiveWebSocket.SetupTier.FULL_NATIVE_STREAMING,
+            resumptionHandle = "resume_abc_123"
         )
-        val setup = payload.getJSONObject("setup")
-        assertEquals(GeminiConstants.DEFAULT_MODEL, setup.getString("model"))
+        val setup = fullPayload.getJSONObject("setup")
+        assertEquals(GeminiConstants.MODEL_GEMINI_4_LIVE, setup.getString("model"))
         assertTrue(setup.has("generationConfig"))
+        assertTrue(setup.getJSONObject("generationConfig").optBoolean("enableAffectiveDialog", false))
+        assertTrue(setup.getJSONObject("proactivity").optBoolean("proactiveAudio", false))
+        assertTrue(setup.has("contextWindowCompression"))
+        assertTrue(setup.getJSONObject("realtimeInputConfig").has("automaticActivityDetection"))
+        assertEquals("resume_abc_123", setup.getJSONObject("sessionResumption").getString("handle"))
         assertTrue(setup.has("systemInstruction"))
         assertTrue(setup.has("inputAudioTranscription"))
         assertTrue(setup.has("outputAudioTranscription"))
         assertFalse("Must not use snake_case generation_config", setup.has("generation_config"))
         assertFalse("Must not use snake_case system_instruction", setup.has("system_instruction"))
 
+        // COMPAT_STREAMING keeps server VAD + session resumption while omitting optional proactivity/affective flags
+        val compatSetup = com.jarvis.assistant.network.GeminiLiveWebSocket.buildSetupPayload(
+            activeModel = GeminiConstants.MODEL_GEMINI_2_5_NATIVE_AUDIO,
+            voiceName = "Orus",
+            systemPrompt = "You are J.A.R.V.I.S.",
+            setupTier = com.jarvis.assistant.network.GeminiLiveWebSocket.SetupTier.COMPAT_STREAMING
+        ).getJSONObject("setup")
+        assertTrue(compatSetup.has("realtimeInputConfig"))
+        assertTrue(compatSetup.has("sessionResumption"))
+        assertFalse(compatSetup.has("proactivity"))
+        assertFalse(compatSetup.getJSONObject("generationConfig").has("enableAffectiveDialog"))
+
+        // Wire audio & video streaming payloads
+        val audioWire = com.jarvis.assistant.network.GeminiLiveWebSocket.buildAudioInputPayload("AAAA")
+        assertTrue(audioWire.contains("\"realtimeInput\""))
+        assertTrue(audioWire.contains("\"audio/pcm;rate=16000\""))
+        val videoWire = com.jarvis.assistant.network.GeminiLiveWebSocket.buildVideoInputPayload("BBBB")
+        assertTrue(videoWire.contains("\"realtimeInput\""))
+        assertTrue(videoWire.contains("\"image/jpeg\""))
+
         val tools = setup.getJSONArray("tools")
         val declarations = tools.getJSONObject(0).getJSONArray("functionDeclarations")
-        assertTrue("Expected >= 40 tool declarations, got ${declarations.length()}", declarations.length() >= 40)
+        assertTrue("Expected >= 48 tool declarations, got ${declarations.length()}", declarations.length() >= 48)
 
         val declaredNames = mutableSetOf<String>()
         for (i in 0 until declarations.length()) {
@@ -91,13 +183,14 @@ class JarvisCoreFixesTest {
                 }
             }
         }
-        // Verify zero-argument tools omit parameters completely and new real-life tools are present
+        // Verify zero-argument tools omit parameters completely and agentic + real-life tools are present
         assertTrue(declaredNames.contains("get_current_time"))
         assertTrue(declaredNames.contains("get_weather"))
         assertTrue(declaredNames.contains("get_daily_briefing"))
         assertTrue(declaredNames.contains("get_device_status"))
         assertTrue(declaredNames.contains("set_alarm_or_timer"))
         assertTrue(declaredNames.contains("send_sms"))
+        assertTrue(declaredNames.contains("perform_gesture"))
     }
 
     @Test
@@ -206,7 +299,7 @@ class JarvisCoreFixesTest {
     }
 
     @Test
-    fun promptGeneratorReflectsRuntimeVisionAndAccessibilityCapabilitiesHonestly() {
+    fun promptGeneratorReflectsRuntimeVisionAndAgenticLoopHonestly() {
         val disabledPrompt = PromptGenerator.generateSystemPrompt(
             personality = GeminiConstants.PERSONA_JARVIS,
             userName = "Joy",
@@ -214,9 +307,10 @@ class JarvisCoreFixesTest {
             isAccessibilityEnabled = false
         )
         assertTrue(disabledPrompt.contains("J.A.R.V.I.S."))
-        assertTrue(disabledPrompt.contains("OFF — rely only on"))
+        assertTrue(disabledPrompt.contains("OFF — rely on"))
         assertTrue(disabledPrompt.contains("DISABLED"))
-        assertFalse(disabledPrompt.contains("NEVER SAY \"I CAN'T\""))
+        assertTrue(disabledPrompt.contains("UNRESTRICTED AGENTIC EXECUTION"))
+        assertTrue(disabledPrompt.contains("ASK-THEN-PERFORM RECOVERY"))
 
         val enabledPrompt = PromptGenerator.generateSystemPrompt(
             personality = GeminiConstants.PERSONA_FRIDAY,
@@ -224,8 +318,9 @@ class JarvisCoreFixesTest {
             isScreenSharing = true,
             isAccessibilityEnabled = true
         )
-        assertTrue(enabledPrompt.contains("ACTIVE — you can see live screen frames"))
-        assertTrue(enabledPrompt.contains("ENABLED — UI inspection"))
+        assertTrue(enabledPrompt.contains("ACTIVE — continuous live screen frames"))
+        assertTrue(enabledPrompt.contains("ENABLED — full UI inspection"))
+        assertTrue(enabledPrompt.contains("perform_gesture"))
         assertTrue(enabledPrompt.contains("HONEST POST-ACTION VERIFICATION"))
     }
 }
