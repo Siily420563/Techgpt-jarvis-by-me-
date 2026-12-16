@@ -322,5 +322,52 @@ class JarvisCoreFixesTest {
         assertTrue(enabledPrompt.contains("ENABLED — full UI inspection"))
         assertTrue(enabledPrompt.contains("perform_gesture"))
         assertTrue(enabledPrompt.contains("HONEST POST-ACTION VERIFICATION"))
+        assertTrue(enabledPrompt.contains("ZERO FILLER"))
+        assertTrue(enabledPrompt.contains("SILENT MULTI-STEP EXECUTION"))
+        assertTrue(enabledPrompt.contains("IMMEDIATE GUIDANCE ON AMBIGUITY OR NO-OP"))
+        assertTrue(enabledPrompt.contains("Speak PROACTIVELY ONLY for high-value changes"))
+    }
+
+    @Test
+    fun taskActionResultAndScreenFingerprintDetectNoOpsAndAmbiguity() {
+        val noOpResult = com.jarvis.assistant.vision.TaskActionResult(
+            success = false,
+            message = "Tapped 'Save', but nothing changed.",
+            isNoOp = true
+        ).toJsonObject()
+        assertFalse(noOpResult.getBoolean("success"))
+        assertTrue(noOpResult.getBoolean("is_noop"))
+        assertTrue(noOpResult.getBoolean("requires_guidance"))
+
+        val disambigResult = com.jarvis.assistant.vision.TaskActionResult(
+            success = false,
+            message = "Multiple matches found.",
+            requiresDisambiguation = true,
+            candidates = listOf("[#1] Rahul Sharma", "[#2] Rahul Verma")
+        ).toJsonObject()
+        assertFalse(disambigResult.getBoolean("success"))
+        assertTrue(disambigResult.getBoolean("requires_disambiguation"))
+        assertEquals("[#1] Rahul Sharma, [#2] Rahul Verma", disambigResult.getString("candidates"))
+
+        val beforeFp = com.jarvis.assistant.vision.UiGroundingEngine.buildScreenFingerprintFromParts(
+            pkg = "com.whatsapp",
+            title = "Chats",
+            focusedSig = "",
+            items = listOf("Rahul Sharma|false|false|0,100,1080,220", "Rahul Verma|false|false|0,220,1080,340")
+        )
+        val sameFp = com.jarvis.assistant.vision.UiGroundingEngine.buildScreenFingerprintFromParts(
+            pkg = "com.whatsapp",
+            title = "Chats",
+            focusedSig = "",
+            items = listOf("Rahul Sharma|false|false|0,100,1080,220", "Rahul Verma|false|false|0,220,1080,340")
+        )
+        val changedToggleFp = com.jarvis.assistant.vision.UiGroundingEngine.buildScreenFingerprintFromParts(
+            pkg = "com.whatsapp",
+            title = "Chats",
+            focusedSig = "",
+            items = listOf("Rahul Sharma|true|false|0,100,1080,220", "Rahul Verma|false|false|0,220,1080,340")
+        )
+        assertEquals(beforeFp, sameFp)
+        assertFalse(beforeFp == changedToggleFp)
     }
 }

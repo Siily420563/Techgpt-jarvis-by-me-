@@ -53,8 +53,10 @@ object WhatsAppMessenger {
                 return SendResult.ContactNotFound(recipientName)
             }
             if (matches.size > 1) {
-                val distinctNames = matches.map { it.name.lowercase().trim() }.distinct()
-                if (distinctNames.size > 1) {
+                val distinctEntries = matches.map {
+                    "${it.name.lowercase().trim()}:${it.number.filter { ch -> ch.isDigit() }.takeLast(10)}"
+                }.distinct()
+                if (distinctEntries.size > 1) {
                     return SendResult.MultipleContactsFound(recipientName, matches.map { "${it.name} (${it.number})" })
                 }
             }
@@ -214,8 +216,10 @@ object WhatsAppMessenger {
             return CallResult.ContactNotFound(recipientName)
         }
         if (matches.size > 1) {
-            val distinctNames = matches.map { it.name.lowercase().trim() }.distinct()
-            if (distinctNames.size > 1) {
+            val distinctEntries = matches.map {
+                "${it.name.lowercase().trim()}:${it.number.filter { ch -> ch.isDigit() }.takeLast(10)}"
+            }.distinct()
+            if (distinctEntries.size > 1) {
                 return CallResult.MultipleContactsFound(recipientName, matches.map { "${it.name} (${it.number})" })
             }
         }

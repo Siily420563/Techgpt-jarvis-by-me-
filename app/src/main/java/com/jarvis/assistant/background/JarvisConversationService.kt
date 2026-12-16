@@ -804,7 +804,7 @@ class JarvisConversationService : Service() {
                                     isPendingWakeGreeting = false
                                     if (!hasSpeechInCurrentUtterance) {
                                         liveWebSocket?.sendClientContent(
-                                            "[WAKE GREETING] User just woke you up by calling you ($activePersona). Respond immediately with a short, natural, in-character greeting."
+                                            "[WAKE GREETING] User just woke you ($activePersona). Reply in 2 to 5 words max with subtle persona warmth and zero filler."
                                         )
                                     }
                                 }
@@ -963,12 +963,16 @@ class JarvisConversationService : Service() {
                                 assistantText.contains("which") ||
                                 assistantText.contains("kaun") ||
                                 assistantText.contains("kis ") ||
+                                assistantText.contains("kisko") ||
+                                assistantText.contains("batao") ||
+                                assistantText.contains("multiple") ||
+                                assistantText.contains("please clarify") ||
                                 assistantText.contains("confirm")
 
-                            // Run deterministic user-speech command fallback only if Gemini Live did NOT invoke a tool
-                            // and is not already asking a clarification/confirmation question or refusing honestly.
+                            // Run deterministic user-speech command fallback only if Gemini Live did NOT invoke a tool,
+                            // no tool calls are in flight, and assistant is not already asking for clarification.
                             val hasCallContext = app.callManager.hasRecentCallContext()
-                            if (!hasExecutedCommandInCurrentTurn && (!isAskingOrRefusing || hasCallContext)) {
+                            if (!hasExecutedCommandInCurrentTurn && activeToolCalls.get() == 0 && (!isAskingOrRefusing || hasCallContext)) {
                                 checkAndExecuteCommand(userUtterance)
                             }
 
@@ -1215,17 +1219,50 @@ class JarvisConversationService : Service() {
                                                 appNumber = appNumber,
                                                 confirmed = confirmed
                                             )
-                                            val (ok, msg) = when (waResult) {
-                                                is com.jarvis.assistant.util.WhatsAppMessenger.SendResult.Success -> Pair(true, "$userTitle, maine ${waResult.contactName} ko WhatsApp par reply bhej diya hai: \"$message\".")
-                                                is com.jarvis.assistant.util.WhatsAppMessenger.SendResult.RequiresConfirmation -> Pair(true, "Please confirm sending WhatsApp message to ${waResult.contactName}.")
-                                                is com.jarvis.assistant.util.WhatsAppMessenger.SendResult.MultipleAppsFound -> Pair(false, "Multiple WhatsApp apps found. Please specify WhatsApp 1 or 2.")
-                                                is com.jarvis.assistant.util.WhatsAppMessenger.SendResult.ContactNotFound -> Pair(false, "Could not find contact ${waResult.name}.")
-                                                is com.jarvis.assistant.util.WhatsAppMessenger.SendResult.MultipleContactsFound -> Pair(false, "Multiple contacts found for ${waResult.name}.")
-                                                is com.jarvis.assistant.util.WhatsAppMessenger.SendResult.MissingPermission -> Pair(false, "Contacts permission not granted.")
-                                                is com.jarvis.assistant.util.WhatsAppMessenger.SendResult.Error -> Pair(false, waResult.reason)
+                                            when (waResult) {
+                                                is com.jarvis.assistant.util.WhatsAppMessenger.SendResult.Success -> {
+                                                    result.put("success", true)
+                                                    result.put("channel", waResult.appName)
+                                                    val channelMsg = when {
+                                                        waResult.appName.contains("SMS", ignoreCase = true) ->
+                                                            "$userTitle, WhatsApp available nahi tha isliye ${waResult.contactName} ko SMS ke zariye message bheja hai: \"$message\"."
+                                                        waResult.appName.contains("Background", ignoreCase = true) ->
+                                                            "$userTitle, ${waResult.contactName} ko WhatsApp par silent background reply bhej diya hai: \"$message\"."
+                                                        else ->
+                                                            "$userTitle, ${waResult.contactName} ke liye ${waResult.appName} chat open karke message send trigger kar diya hai: \"$message\"."
+                                                    }
+                                                    result.put("message", channelMsg)
+                                                }
+                                                is com.jarvis.assistant.util.WhatsAppMessenger.SendResult.RequiresConfirmation -> {
+                                                    result.put("success", false)
+                                                    result.put("requires_confirmation", true)
+                                                    result.put("message", "Please confirm sending WhatsApp message to ${waResult.contactName}: \"${waResult.message}\".")
+                                                }
+                                                is com.jarvis.assistant.util.WhatsAppMessenger.SendResult.MultipleAppsFound -> {
+                                                    result.put("success", false)
+                                                    result.put("requires_disambiguation", true)
+                                                    result.put("message", "Multiple WhatsApp apps found (${waResult.count}). Ask user to specify WhatsApp 1 or 2.")
+                                                }
+                                                is com.jarvis.assistant.util.WhatsAppMessenger.SendResult.ContactNotFound -> {
+                                                    result.put("success", false)
+                                                    result.put("message", "Could not find contact ${waResult.name}.")
+                                                }
+                                                is com.jarvis.assistant.util.WhatsAppMessenger.SendResult.MultipleContactsFound -> {
+                                                    val candidateText = waResult.matches.take(5).joinToString(", ")
+                                                    result.put("success", false)
+                                                    result.put("requires_disambiguation", true)
+                                                    result.put("candidates", candidateText)
+                                                    result.put("message", "Multiple contacts found for '${waResult.name}': $candidateText. Ask the user which contact to message.")
+                                                }
+                                                is com.jarvis.assistant.util.WhatsAppMessenger.SendResult.MissingPermission -> {
+                                                    result.put("success", false)
+                                                    result.put("message", "Contacts permission not granted.")
+                                                }
+                                                is com.jarvis.assistant.util.WhatsAppMessenger.SendResult.Error -> {
+                                                    result.put("success", false)
+                                                    result.put("message", waResult.reason)
+                                                }
                                             }
-                                            result.put("success", ok)
-                                            result.put("message", msg)
                                         }
                                     }
 
@@ -1235,33 +1272,72 @@ class JarvisConversationService : Service() {
                                         val appNumber = if (args.has("app_number")) args.optInt("app_number", 1) else null
                                         val confirmed = args.optBoolean("confirmed", true)
                                         audioPlayer?.flush()
-                                        val callResult = com.jarvis.assistant.util.WhatsAppMessenger.placeCall(this@JarvisConversationService, recipient, callType, appNumber, confirmed)
-                                        val (ok, msg) = when (callResult) {
-                                            is com.jarvis.assistant.util.WhatsAppMessenger.CallResult.Success -> Pair(true, "Calling ${callResult.contactName} on WhatsApp.")
-                                            is com.jarvis.assistant.util.WhatsAppMessenger.CallResult.RequiresConfirmation -> Pair(true, "Please confirm WhatsApp call to ${callResult.contactName}.")
-                                            is com.jarvis.assistant.util.WhatsAppMessenger.CallResult.MultipleAppsFound -> Pair(false, "Multiple WhatsApp apps found. Please specify WhatsApp 1 or 2.")
-                                            is com.jarvis.assistant.util.WhatsAppMessenger.CallResult.ContactNotFound -> Pair(false, "Could not find contact ${callResult.name}.")
-                                            is com.jarvis.assistant.util.WhatsAppMessenger.CallResult.MultipleContactsFound -> Pair(false, "Multiple contacts found for ${callResult.name}.")
-                                            is com.jarvis.assistant.util.WhatsAppMessenger.CallResult.MissingPermission -> Pair(false, "Contacts permission not granted.")
-                                            is com.jarvis.assistant.util.WhatsAppMessenger.CallResult.Error -> Pair(false, callResult.reason)
+                                        when (val callResult = com.jarvis.assistant.util.WhatsAppMessenger.placeCall(this@JarvisConversationService, recipient, callType, appNumber, confirmed)) {
+                                            is com.jarvis.assistant.util.WhatsAppMessenger.CallResult.Success -> {
+                                                result.put("success", true)
+                                                result.put("channel", callResult.appName)
+                                                result.put("message", "Initiated ${callResult.callType} call to ${callResult.contactName} via ${callResult.appName}.")
+                                            }
+                                            is com.jarvis.assistant.util.WhatsAppMessenger.CallResult.RequiresConfirmation -> {
+                                                result.put("success", false)
+                                                result.put("requires_confirmation", true)
+                                                result.put("message", "Please confirm WhatsApp ${callResult.callType} call to ${callResult.contactName}.")
+                                            }
+                                            is com.jarvis.assistant.util.WhatsAppMessenger.CallResult.MultipleAppsFound -> {
+                                                result.put("success", false)
+                                                result.put("requires_disambiguation", true)
+                                                result.put("message", "Multiple WhatsApp apps found (${callResult.count}). Ask user to specify WhatsApp 1 or 2.")
+                                            }
+                                            is com.jarvis.assistant.util.WhatsAppMessenger.CallResult.ContactNotFound -> {
+                                                result.put("success", false)
+                                                result.put("message", "Could not find contact ${callResult.name}.")
+                                            }
+                                            is com.jarvis.assistant.util.WhatsAppMessenger.CallResult.MultipleContactsFound -> {
+                                                val candidateText = callResult.matches.take(5).joinToString(", ")
+                                                result.put("success", false)
+                                                result.put("requires_disambiguation", true)
+                                                result.put("candidates", candidateText)
+                                                result.put("message", "Multiple contacts found for '${callResult.name}': $candidateText. Ask the user which one to call.")
+                                            }
+                                            is com.jarvis.assistant.util.WhatsAppMessenger.CallResult.MissingPermission -> {
+                                                result.put("success", false)
+                                                result.put("message", "Contacts permission not granted.")
+                                            }
+                                            is com.jarvis.assistant.util.WhatsAppMessenger.CallResult.Error -> {
+                                                result.put("success", false)
+                                                result.put("message", callResult.reason)
+                                            }
                                         }
-                                        result.put("success", ok)
-                                        result.put("message", msg)
                                     }
 
                                     "call_contact" -> {
                                         val contact = args.optString("contact_name", "").trim()
                                         audioPlayer?.flush()
-                                        val callResult = com.jarvis.assistant.util.ContactCaller.callContact(this@JarvisConversationService, contact)
-                                        val (ok, msg) = when (callResult) {
-                                            is com.jarvis.assistant.util.ContactCaller.CallResult.Success -> Pair(true, "Calling ${callResult.contact.name}.")
-                                            is com.jarvis.assistant.util.ContactCaller.CallResult.NoMatch -> Pair(false, "Could not find contact $contact.")
-                                            is com.jarvis.assistant.util.ContactCaller.CallResult.MultipleMatches -> Pair(false, "Multiple contacts found for $contact.")
-                                            is com.jarvis.assistant.util.ContactCaller.CallResult.MissingPermission -> Pair(false, "Call phone permission not granted.")
-                                            is com.jarvis.assistant.util.ContactCaller.CallResult.CallFailed -> Pair(false, "Could not place phone call.")
+                                        when (val callResult = com.jarvis.assistant.util.ContactCaller.callContact(this@JarvisConversationService, contact)) {
+                                            is com.jarvis.assistant.util.ContactCaller.CallResult.Success -> {
+                                                result.put("success", true)
+                                                result.put("message", "Calling ${callResult.contact.name} (${callResult.contact.number}).")
+                                            }
+                                            is com.jarvis.assistant.util.ContactCaller.CallResult.NoMatch -> {
+                                                result.put("success", false)
+                                                result.put("message", "Could not find contact $contact.")
+                                            }
+                                            is com.jarvis.assistant.util.ContactCaller.CallResult.MultipleMatches -> {
+                                                val candidateText = callResult.matches.take(5).joinToString(", ") { "${it.name} (${it.number})" }
+                                                result.put("success", false)
+                                                result.put("requires_disambiguation", true)
+                                                result.put("candidates", candidateText)
+                                                result.put("message", "Multiple contacts match '$contact': $candidateText. Ask the user which one to call.")
+                                            }
+                                            is com.jarvis.assistant.util.ContactCaller.CallResult.MissingPermission -> {
+                                                result.put("success", false)
+                                                result.put("message", "Call phone permission not granted.")
+                                            }
+                                            is com.jarvis.assistant.util.ContactCaller.CallResult.CallFailed -> {
+                                                result.put("success", false)
+                                                result.put("message", "Could not place phone call.")
+                                            }
                                         }
-                                        result.put("success", ok)
-                                        result.put("message", msg)
                                     }
 
                                     "set_volume" -> {
@@ -1405,6 +1481,16 @@ class JarvisConversationService : Service() {
                                             if (actionRes.requiresUserConfirmation) {
                                                 result.put("requires_confirmation", true)
                                             }
+                                            if (actionRes.requiresDisambiguation) {
+                                                result.put("requires_disambiguation", true)
+                                            }
+                                            if (actionRes.isNoOp) {
+                                                result.put("is_noop", true)
+                                                result.put("requires_guidance", true)
+                                            }
+                                            if (actionRes.candidates.isNotEmpty()) {
+                                                result.put("candidates", actionRes.candidates.joinToString(", "))
+                                            }
                                         }
                                     }
 
@@ -1433,6 +1519,10 @@ class JarvisConversationService : Service() {
                                             if (actionRes.currentStateSummary.isNotBlank()) {
                                                 result.put("current_screen_elements", actionRes.currentStateSummary)
                                             }
+                                            if (actionRes.isNoOp) {
+                                                result.put("is_noop", true)
+                                                result.put("requires_guidance", true)
+                                            }
                                         }
                                     }
 
@@ -1459,6 +1549,16 @@ class JarvisConversationService : Service() {
                                             result.put("message", actionRes.message)
                                             if (actionRes.currentStateSummary.isNotBlank()) {
                                                 result.put("current_screen_elements", actionRes.currentStateSummary)
+                                            }
+                                            if (actionRes.requiresDisambiguation) {
+                                                result.put("requires_disambiguation", true)
+                                            }
+                                            if (actionRes.isNoOp) {
+                                                result.put("is_noop", true)
+                                                result.put("requires_guidance", true)
+                                            }
+                                            if (actionRes.candidates.isNotEmpty()) {
+                                                result.put("candidates", actionRes.candidates.joinToString(", "))
                                             }
                                         }
                                     }
@@ -2754,10 +2854,20 @@ class JarvisConversationService : Service() {
     private fun isFailureStatusMessage(msg: String): Boolean {
         val lower = msg.trim().lowercase(Locale.ROOT)
         return lower.startsWith("please grant") ||
+            lower.startsWith("please allow") ||
+            lower.startsWith("please enable") ||
+            lower.startsWith("please specify") ||
             lower.startsWith("could not") ||
+            lower.startsWith("i could not") ||
             lower.startsWith("failed") ||
             lower.startsWith("unable to") ||
             lower.startsWith("no flashlight") ||
+            lower.startsWith("no phone number") ||
+            lower.startsWith("who would") ||
+            lower.startsWith("which ") ||
+            lower.startsWith("multiple ") ||
+            lower.startsWith("tapped the quick settings tile") ||
+            lower.contains("not granted") ||
             lower.contains("abhi koi incoming call active nahi")
     }
 

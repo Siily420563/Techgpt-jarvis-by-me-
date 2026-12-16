@@ -14,7 +14,10 @@ data class TaskActionResult(
     val success: Boolean,
     val message: String,
     val currentStateSummary: String = "",
-    val requiresUserConfirmation: Boolean = false
+    val requiresUserConfirmation: Boolean = false,
+    val requiresDisambiguation: Boolean = false,
+    val isNoOp: Boolean = false,
+    val candidates: List<String> = emptyList()
 ) {
     fun toJsonObject(): JSONObject {
         return JSONObject().apply {
@@ -25,6 +28,16 @@ data class TaskActionResult(
             }
             if (requiresUserConfirmation) {
                 put("requires_confirmation", true)
+            }
+            if (requiresDisambiguation) {
+                put("requires_disambiguation", true)
+            }
+            if (isNoOp) {
+                put("is_noop", true)
+                put("requires_guidance", true)
+            }
+            if (candidates.isNotEmpty()) {
+                put("candidates", candidates.joinToString(", "))
             }
         }
     }
@@ -116,87 +129,130 @@ class VisualTaskOrchestrator(
 
         val rootBefore = service.getActiveRootNode()
         val elementsBefore = groundingEngine.scanScreen(rootBefore)
+        val toggleIntent = isToggle || isTogglePhrase(targetName) || isTogglePhrase(description ?: "")
 
-        val target = groundingEngine.findTargetElement(
-            elements = elementsBefore,
-            targetName = targetName,
-            isToggleIntent = isToggle || isTogglePhrase(targetName) || isTogglePhrase(description ?: ""),
-            elementId = elementId
-        )
-
-        if (target == null) {
-            // Self-correction attempt: auto-scroll down to see if target is slightly offscreen
-            Log.d(TAG, "Target '$targetName' not visible on current screen. Trying auto-scroll down...")
-            val scrolled = service.performSmartScroll("down")
-            if (scrolled) {
-                delay(600)
-                val rootAfterScroll = service.getActiveRootNode()
-                val elementsAfterScroll = groundingEngine.scanScreen(rootAfterScroll)
-                val targetAfterScroll = groundingEngine.findTargetElement(
-                    elements = elementsAfterScroll,
-                    targetName = targetName,
-                    isToggleIntent = isToggle,
-                    elementId = elementId
+        val target: UiElementInfo = when (
+            val resolution = groundingEngine.findTargetElementDetailed(
+                elements = elementsBefore,
+                targetName = targetName,
+                isToggleIntent = toggleIntent,
+                elementId = elementId
+            )
+        ) {
+            is UiGroundingEngine.GroundingResult.SingleMatch -> resolution.element
+            is UiGroundingEngine.GroundingResult.MultipleMatches -> {
+                val candidateLabels = resolution.candidates.map { "[#${it.id}] ${it.primaryLabel}" }
+                return@withContext TaskActionResult(
+                    success = false,
+                    message = "Multiple matching UI elements found for '$targetName': ${candidateLabels.joinToString(", ")}. Stop and ask the user immediately which one (name or #ID) to tap.",
+                    currentStateSummary = groundingEngine.formatElementsSummary(elementsBefore, rootBefore),
+                    requiresDisambiguation = true,
+                    candidates = candidateLabels
                 )
-                if (targetAfterScroll != null) {
-                    val (allowedAfterScroll, safetyAfterScroll) = com.jarvis.assistant.automation.safety.ExecutionSafetyGate.evaluateUiClickSafety(
-                        targetName = targetAfterScroll.primaryLabel,
-                        description = description ?: ""
-                    )
-                    if (!allowedAfterScroll) {
-                        return@withContext TaskActionResult(
-                            success = false,
-                            message = safetyAfterScroll ?: "Confirmation required before clicking '${targetAfterScroll.primaryLabel}'.",
-                            requiresUserConfirmation = true
+            }
+            is UiGroundingEngine.GroundingResult.NotFound -> {
+                // Single controlled auto-scroll down if target is slightly offscreen
+                Log.d(TAG, "Target '$targetName' not visible on current screen. Trying single auto-scroll down...")
+                val scrolled = service.performSmartScroll("down")
+                if (scrolled) {
+                    delay(600)
+                    val rootAfterScroll = service.getActiveRootNode()
+                    val elementsAfterScroll = groundingEngine.scanScreen(rootAfterScroll)
+                    val fingerprintBeforeScrollTap = groundingEngine.buildScreenFingerprint(rootAfterScroll, elementsAfterScroll)
+                    when (
+                        val afterScrollRes = groundingEngine.findTargetElementDetailed(
+                            elements = elementsAfterScroll,
+                            targetName = targetName,
+                            isToggleIntent = toggleIntent,
+                            elementId = elementId
                         )
-                    }
-                    val initialScrollChecked = targetAfterScroll.isChecked
-                    val clicked = if (longPress) {
-                        service.performLongPressAtRectVerified(targetAfterScroll.bounds)
-                    } else {
-                        service.performClickAtRectVerified(targetAfterScroll.bounds)
-                    }
-                    if (!clicked) {
-                        return@withContext TaskActionResult(
-                            success = false,
-                            message = "Found '${targetAfterScroll.primaryLabel}' after scrolling, but the tap gesture was cancelled or rejected.",
-                            currentStateSummary = captureCurrentStateSummary(service)
-                        )
-                    }
-                    delay(500)
-                    dispatchImmediateScreenFrame()
-                    val rootPostScroll = service.getActiveRootNode()
-                    val elementsPostScroll = groundingEngine.scanScreen(rootPostScroll)
-                    if (targetAfterScroll.isSwitchOrToggle()) {
-                        val updated = elementsPostScroll.firstOrNull {
-                            it.bounds == targetAfterScroll.bounds ||
-                                (targetAfterScroll.viewId.isNotBlank() && it.viewId == targetAfterScroll.viewId &&
-                                    it.primaryLabel.equals(targetAfterScroll.primaryLabel, ignoreCase = true)) ||
-                                (it.isSwitchOrToggle() && targetAfterScroll.primaryLabel.isNotBlank() &&
-                                    it.primaryLabel.equals(targetAfterScroll.primaryLabel, ignoreCase = true))
-                        }
-                        if (updated != null && updated.isChecked == initialScrollChecked) {
+                    ) {
+                        is UiGroundingEngine.GroundingResult.MultipleMatches -> {
+                            val candidateLabels = afterScrollRes.candidates.map { "[#${it.id}] ${it.primaryLabel}" }
                             return@withContext TaskActionResult(
                                 success = false,
-                                message = "Tapped '${targetAfterScroll.primaryLabel}', but its toggle state stayed ${if (initialScrollChecked) "ON" else "OFF"}. Stop and ask the user how to proceed.",
-                                currentStateSummary = groundingEngine.formatElementsSummary(elementsPostScroll, rootPostScroll)
+                                message = "Multiple matching UI elements found after scrolling for '$targetName': ${candidateLabels.joinToString(", ")}. Ask the user which one to tap.",
+                                currentStateSummary = groundingEngine.formatElementsSummary(elementsAfterScroll, rootAfterScroll),
+                                requiresDisambiguation = true,
+                                candidates = candidateLabels
                             )
                         }
+                        is UiGroundingEngine.GroundingResult.SingleMatch -> {
+                            val targetAfterScroll = afterScrollRes.element
+                            val (allowedAfterScroll, safetyAfterScroll) = com.jarvis.assistant.automation.safety.ExecutionSafetyGate.evaluateUiClickSafety(
+                                targetName = targetAfterScroll.primaryLabel,
+                                description = description ?: ""
+                            )
+                            if (!allowedAfterScroll) {
+                                return@withContext TaskActionResult(
+                                    success = false,
+                                    message = safetyAfterScroll ?: "Confirmation required before clicking '${targetAfterScroll.primaryLabel}'.",
+                                    requiresUserConfirmation = true
+                                )
+                            }
+                            val initialScrollChecked = targetAfterScroll.isChecked
+                            val clicked = if (longPress) {
+                                service.performLongPressAtRectVerified(targetAfterScroll.bounds)
+                            } else {
+                                service.performClickAtRectVerified(targetAfterScroll.bounds)
+                            }
+                            if (!clicked) {
+                                return@withContext TaskActionResult(
+                                    success = false,
+                                    message = "Found '${targetAfterScroll.primaryLabel}' after scrolling, but the tap gesture was cancelled or rejected.",
+                                    currentStateSummary = captureCurrentStateSummary(service),
+                                    isNoOp = true
+                                )
+                            }
+                            delay(500)
+                            dispatchImmediateScreenFrame()
+                            val rootPostScroll = service.getActiveRootNode()
+                            val elementsPostScroll = groundingEngine.scanScreen(rootPostScroll)
+                            val postScrollSummary = groundingEngine.formatElementsSummary(elementsPostScroll, rootPostScroll)
+                            if (targetAfterScroll.isSwitchOrToggle()) {
+                                val updated = elementsPostScroll.firstOrNull {
+                                    it.bounds == targetAfterScroll.bounds ||
+                                        (targetAfterScroll.viewId.isNotBlank() && it.viewId == targetAfterScroll.viewId &&
+                                            it.primaryLabel.equals(targetAfterScroll.primaryLabel, ignoreCase = true)) ||
+                                        (it.isSwitchOrToggle() && targetAfterScroll.primaryLabel.isNotBlank() &&
+                                            it.primaryLabel.equals(targetAfterScroll.primaryLabel, ignoreCase = true))
+                                }
+                                if (updated != null && updated.isChecked == initialScrollChecked) {
+                                    return@withContext TaskActionResult(
+                                        success = false,
+                                        message = "Tapped '${targetAfterScroll.primaryLabel}', but its toggle state stayed ${if (initialScrollChecked) "ON" else "OFF"} (no-op). Ask the user how to proceed.",
+                                        currentStateSummary = postScrollSummary,
+                                        isNoOp = true
+                                    )
+                                }
+                            } else {
+                                val fingerprintAfterScrollTap = groundingEngine.buildScreenFingerprint(rootPostScroll, elementsPostScroll)
+                                if (fingerprintBeforeScrollTap == fingerprintAfterScrollTap) {
+                                    return@withContext TaskActionResult(
+                                        success = false,
+                                        message = "Tapped '${targetAfterScroll.primaryLabel}', but nothing on screen changed (no-op). Ask the user for guidance.",
+                                        currentStateSummary = postScrollSummary,
+                                        isNoOp = true
+                                    )
+                                }
+                            }
+                            return@withContext TaskActionResult(
+                                success = true,
+                                message = "Found '${targetAfterScroll.primaryLabel}' after scroll and verified screen update.",
+                                currentStateSummary = postScrollSummary
+                            )
+                        }
+                        is UiGroundingEngine.GroundingResult.NotFound -> Unit
                     }
-                    return@withContext TaskActionResult(
-                        success = true,
-                        message = "Found '${targetAfterScroll.primaryLabel}' after scroll and clicked.",
-                        currentStateSummary = groundingEngine.formatElementsSummary(elementsPostScroll, rootPostScroll)
-                    )
                 }
-            }
 
-            val (pkg, title) = groundingEngine.extractScreenContext(rootBefore, elementsBefore)
-            return@withContext TaskActionResult(
-                success = false,
-                message = "Could not find element '$targetName' on current screen ('$title' in $pkg). Stop and tell the user honestly.",
-                currentStateSummary = captureCurrentStateSummary(service)
-            )
+                val (pkg, title) = groundingEngine.extractScreenContext(rootBefore, elementsBefore)
+                return@withContext TaskActionResult(
+                    success = false,
+                    message = "Could not find element '$targetName' on current screen ('$title' in $pkg). Ask the user which visible item to tap instead.",
+                    currentStateSummary = captureCurrentStateSummary(service)
+                )
+            }
         }
 
         // Also re-check safety gate against resolved UI element label in case elementId was passed without text
@@ -214,6 +270,7 @@ class VisualTaskOrchestrator(
             }
         }
 
+        val fingerprintBefore = groundingEngine.buildScreenFingerprint(rootBefore, elementsBefore)
         val initialCheckedState = target.isChecked
         val clickOk = if (longPress) {
             service.performLongPressAtRectVerified(target.bounds)
@@ -224,12 +281,13 @@ class VisualTaskOrchestrator(
         if (!clickOk) {
             return@withContext TaskActionResult(
                 success = false,
-                message = "Tap gesture on '${target.primaryLabel}' failed or was cancelled. Stop and report honestly to the user.",
-                currentStateSummary = captureCurrentStateSummary(service)
+                message = "Tap gesture on '${target.primaryLabel}' failed or was cancelled. Report honestly and ask the user how to proceed.",
+                currentStateSummary = captureCurrentStateSummary(service),
+                isNoOp = true
             )
         }
 
-        // Closed-loop verification: wait 450ms for UI animation and verify effect
+        // Closed-loop verification: wait 450ms for UI animation and verify actual screen/toggle delta
         delay(450)
         dispatchImmediateScreenFrame()
         val rootAfter = service.getActiveRootNode()
@@ -250,21 +308,32 @@ class VisualTaskOrchestrator(
             if (nowChecked != null && nowChecked == initialCheckedState) {
                 return@withContext TaskActionResult(
                     success = false,
-                    message = "Clicked '${target.primaryLabel}', but its toggle state did not change (still ${if (nowChecked) "ON" else "OFF"}). Stop and report honestly.",
-                    currentStateSummary = summary
+                    message = "Clicked '${target.primaryLabel}', but its toggle state did not change (still ${if (nowChecked) "ON" else "OFF"}). Stop and ask the user how to proceed.",
+                    currentStateSummary = summary,
+                    isNoOp = true
+                )
+            }
+        } else {
+            val fingerprintAfter = groundingEngine.buildScreenFingerprint(rootAfter, elementsAfter)
+            if (fingerprintAfter == fingerprintBefore) {
+                return@withContext TaskActionResult(
+                    success = false,
+                    message = "${if (longPress) "Long-pressed" else "Tapped"} '${target.primaryLabel}', but nothing on screen changed (no-op). Describe what is visible and ask the user for guidance.",
+                    currentStateSummary = summary,
+                    isNoOp = true
                 )
             }
         }
 
         return@withContext TaskActionResult(
             success = true,
-            message = "Successfully clicked '${target.primaryLabel}' at exact screen bounds.",
+            message = "Verified ${if (longPress) "long-press" else "tap"} on '${target.primaryLabel}' updated the screen.",
             currentStateSummary = summary
         )
     }
 
     /**
-     * Types text into a search bar or input field with zero typos.
+     * Types text into a search bar or named input field with zero typos and strict target validation.
      */
     suspend fun handleType(
         text: String,
@@ -280,17 +349,56 @@ class VisualTaskOrchestrator(
 
         val root = service.getActiveRootNode()
         val elements = groundingEngine.scanScreen(root)
-        var targetRect: Rect? = null
-        var matchedInput: UiElementInfo? = null
+        val currentSummary = groundingEngine.formatElementsSummary(elements, root)
+        val focusedNode = root?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
 
-        if (!targetInputName.isNullOrBlank()) {
-            matchedInput = groundingEngine.findTargetElement(elements, targetInputName)
-                ?: elements.firstOrNull { it.isEditable }
-            targetRect = matchedInput?.bounds
+        val matchedInput: UiElementInfo? = if (!targetInputName.isNullOrBlank()) {
+            when (val res = groundingEngine.findEditableInputDetailed(elements, targetInputName)) {
+                is UiGroundingEngine.GroundingResult.SingleMatch -> res.element
+                is UiGroundingEngine.GroundingResult.MultipleMatches -> {
+                    val candidateLabels = res.candidates.map { "[#${it.id}] ${it.primaryLabel}" }
+                    return@withContext TaskActionResult(
+                        success = false,
+                        message = "Multiple input fields match '$targetInputName': ${candidateLabels.joinToString(", ")}. Ask the user which field to type into.",
+                        currentStateSummary = currentSummary,
+                        requiresDisambiguation = true,
+                        candidates = candidateLabels
+                    )
+                }
+                is UiGroundingEngine.GroundingResult.NotFound -> {
+                    return@withContext TaskActionResult(
+                        success = false,
+                        message = "Could not find an input field named '$targetInputName' on the current screen. Ask the user which input box to use.",
+                        currentStateSummary = currentSummary
+                    )
+                }
+            }
+        } else if (focusedNode != null && (focusedNode.isEditable || focusedNode.className?.toString()?.contains("EditText") == true)) {
+            null // smartTypeTextVerified will use the already-focused editable input cleanly
         } else {
-            matchedInput = elements.firstOrNull { it.isEditable }
+            when (val res = groundingEngine.findEditableInputDetailed(elements, null)) {
+                is UiGroundingEngine.GroundingResult.SingleMatch -> res.element
+                is UiGroundingEngine.GroundingResult.MultipleMatches -> {
+                    val candidateLabels = res.candidates.map { "[#${it.id}] ${it.primaryLabel}" }
+                    return@withContext TaskActionResult(
+                        success = false,
+                        message = "Multiple input fields are visible on screen (${candidateLabels.joinToString(", ")}). Ask the user which field to type into.",
+                        currentStateSummary = currentSummary,
+                        requiresDisambiguation = true,
+                        candidates = candidateLabels
+                    )
+                }
+                is UiGroundingEngine.GroundingResult.NotFound -> {
+                    return@withContext TaskActionResult(
+                        success = false,
+                        message = "No editable text input field was found on the current screen.",
+                        currentStateSummary = currentSummary
+                    )
+                }
+            }
         }
 
+        val targetRect = matchedInput?.bounds
         val targetHintOrLabel = "${targetInputName ?: ""} ${matchedInput?.primaryLabel ?: ""} ${matchedInput?.viewId ?: ""}".lowercase(Locale.ROOT)
         val isSearchInput = targetHintOrLabel.contains("search") || targetHintOrLabel.contains("query") || targetHintOrLabel.contains("find")
 
@@ -307,15 +415,17 @@ class VisualTaskOrchestrator(
         val rootAfter = service.getActiveRootNode()
         val elementsAfter = groundingEngine.scanScreen(rootAfter)
         val responseMsg = when {
-            !success -> "Failed to type '$text' (or submit) into the input field. Stop and tell the user honestly."
-            isSearchInput -> "Typed '$text' into search bar. Results are now displayed below. NEXT ACTION: If searching to open an item, call click_ui_element on the matching result from the visible elements list."
-            submit -> "Typed '$text' and submitted/sent it."
-            else -> "Successfully typed '$text' into the chat/text box. CRITICAL STOP RULE: Since the user only asked to write/type this text, DO NOT press 'back', DO NOT tap 'Send', and DO NOT click any other element on the screen! Leave the typed text in the box and confirm to the user."
+            !success -> "Failed to verify typing '$text'${if (submit) " and submitting" else ""} into '${targetInputName ?: matchedInput?.primaryLabel ?: "input field"}'. Ask the user for guidance."
+            isSearchInput && submit -> "Typed '$text' and submitted search. Select a matching result from visible elements before finishing."
+            isSearchInput -> "Typed '$text' into search bar without auto-submitting."
+            submit -> "Verified '$text' was typed and submitted."
+            else -> "Verified '$text' is typed in the input box. Do not press Back or Send unless requested."
         }
         return@withContext TaskActionResult(
             success = success,
             message = responseMsg,
-            currentStateSummary = groundingEngine.formatElementsSummary(elementsAfter, rootAfter)
+            currentStateSummary = groundingEngine.formatElementsSummary(elementsAfter, rootAfter),
+            isNoOp = !success
         )
     }
 
@@ -465,6 +575,10 @@ class VisualTaskOrchestrator(
                 message = "Accessibility Service is not enabled. Please enable it in Settings."
             )
 
+        val rootBefore = service.getActiveRootNode()
+        val elementsBefore = groundingEngine.scanScreen(rootBefore)
+        val fingerprintBefore = groundingEngine.buildScreenFingerprint(rootBefore, elementsBefore)
+
         val ok = service.performNormalizedGesture(
             action = action,
             normX = x,
@@ -477,15 +591,30 @@ class VisualTaskOrchestrator(
             return@withContext TaskActionResult(
                 success = false,
                 message = "Gesture '$action' at ($x, $y) was cancelled or rejected.",
-                currentStateSummary = captureCurrentStateSummary(service)
+                currentStateSummary = captureCurrentStateSummary(service),
+                isNoOp = true
             )
         }
         delay(450)
         dispatchImmediateScreenFrame()
+        val rootAfter = service.getActiveRootNode()
+        val elementsAfter = groundingEngine.scanScreen(rootAfter)
+        val fingerprintAfter = groundingEngine.buildScreenFingerprint(rootAfter, elementsAfter)
+        val summaryAfter = groundingEngine.formatElementsSummary(elementsAfter, rootAfter)
+
+        if (fingerprintBefore == fingerprintAfter) {
+            return@withContext TaskActionResult(
+                success = false,
+                message = "Performed '$action' at ($x, $y), but the visible UI tree did not change (no-op). Check the live screen feed or ask the user for guidance.",
+                currentStateSummary = summaryAfter,
+                isNoOp = true
+            )
+        }
+
         return@withContext TaskActionResult(
             success = true,
-            message = "Performed '$action' gesture at ($x, $y).",
-            currentStateSummary = captureCurrentStateSummary(service)
+            message = "Performed '$action' gesture at ($x, $y) and verified screen update.",
+            currentStateSummary = summaryAfter
         )
     }
 

@@ -108,6 +108,13 @@ object WifiAndTileBackgroundToggler {
                             setting,
                             normState
                         )
+                    } else if (qsRes.stateUnverified) {
+                        return@withContext ToggleResult(
+                            false,
+                            "Tapped the Quick Settings tile for ${setting.trim()}, but its ON/OFF state could not be verified on this device. Please confirm if it changed.",
+                            setting,
+                            normState
+                        )
                     }
                 }
                 ToggleResult(false, "Could not toggle $setting in background (Accessibility off or tile not found).", setting, normState)
@@ -626,7 +633,8 @@ object WifiAndTileBackgroundToggler {
     // -------------------------------------------------------------------------
     private data class QuickSettingsTileResult(
         val verifiedSuccess: Boolean,
-        val resultingState: Boolean?
+        val resultingState: Boolean?,
+        val stateUnverified: Boolean = false
     )
 
     private suspend fun performQuickSettingsTileToggleAndClose(
@@ -645,6 +653,7 @@ object WifiAndTileBackgroundToggler {
 
             var verifiedSuccess = false
             var resultingState: Boolean? = null
+            var stateUnverified = false
             val root = getActiveOrSystemUiRoot(service)
             if (root != null) {
                 val targetNode = findMatchingTileNode(root, tileLabels)
@@ -666,7 +675,10 @@ object WifiAndTileBackgroundToggler {
                                 delay(250)
                                 val subAfterNode = findMatchingTileAcrossAllWindows(service, listOf(subToggleInsideInternetPanel))
                                 resultingState = subAfterNode?.let { resolveRowSwitchState(it) ?: isTileCurrentlyActive(it) }
-                                verifiedSuccess = subClicked && (desiredOn == null || resultingState == null || resultingState == desiredOn)
+                                if (subClicked && resultingState == null) {
+                                    stateUnverified = true
+                                }
+                                verifiedSuccess = subClicked && resultingState != null && (desiredOn == null || resultingState == desiredOn)
                                 clickSwitchInsideSettingsPanel(listOf("Done", "Close"))
                             }
                         }
@@ -680,7 +692,10 @@ object WifiAndTileBackgroundToggler {
                             verifiedSuccess = when {
                                 desiredOn != null && nowOn != null -> nowOn == desiredOn
                                 wasOn != null && nowOn != null -> nowOn != wasOn
-                                else -> true // Action_CLICK returned true and tile state description unavailable on OEM ROM
+                                else -> {
+                                    stateUnverified = true
+                                    false // Do NOT claim verifiedSuccess when tile state could not be read
+                                }
                             }
                         }
                     }
@@ -689,7 +704,7 @@ object WifiAndTileBackgroundToggler {
 
             delay(200)
             dismissQuickSettingsShade(service)
-            QuickSettingsTileResult(verifiedSuccess, resultingState)
+            QuickSettingsTileResult(verifiedSuccess, resultingState, stateUnverified)
         } catch (e: Exception) {
             Log.e(TAG, "Quick Settings tile automation error: ${e.message}", e)
             try { dismissQuickSettingsShade(service) } catch (_: Exception) {}

@@ -2247,12 +2247,18 @@ class JarvisAccessibilityService : AccessibilityService() {
         targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
 
         // Verify refreshed text actually took effect if non-blank text was typed
-        delay(100)
+        delay(120)
         if (finalText.isNotBlank()) {
             targetNode.refresh()
             val refreshedText = targetNode.text?.toString()?.trim() ?: ""
-            if (refreshedText.isBlank()) {
-                Log.w(TAG, "Post-type verification failed: input node text remained empty after ACTION_SET_TEXT")
+            val expectedSnippet = textToType.trim()
+            val textMatched = refreshedText.isNotBlank() && (
+                expectedSnippet.isBlank() ||
+                    refreshedText.contains(expectedSnippet, ignoreCase = true) ||
+                    refreshedText.equals(finalText.trim(), ignoreCase = true)
+            )
+            if (!textMatched) {
+                Log.w(TAG, "Post-type verification failed: expected '$expectedSnippet' in input, got '$refreshedText'")
                 return false
             }
         }
@@ -2297,7 +2303,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             return performClickAtRectVerified(enterRect)
         }
 
-        return imeEntered || looksLikeSearchField
+        return imeEntered
     }
 
     private fun findFirstEditableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {

@@ -84,6 +84,21 @@ class UiGroundingEngine {
 
     companion object {
         private const val TAG = "UiGroundingEngine"
+
+        fun buildScreenFingerprintFromParts(
+            pkg: String,
+            title: String,
+            focusedSig: String,
+            items: List<String>
+        ): String {
+            return buildString {
+                append(pkg.trim().lowercase(Locale.ROOT)).append('|')
+                append(title.trim().lowercase(Locale.ROOT)).append('|')
+                append(focusedSig.trim()).append('|')
+                append(items.size).append('|')
+                items.forEach { append(it).append(';') }
+            }
+        }
     }
 
     /**
@@ -173,25 +188,28 @@ class UiGroundingEngine {
         return elements
     }
 
+    sealed class GroundingResult {
+        data class SingleMatch(val element: UiElementInfo) : GroundingResult()
+        data class MultipleMatches(val query: String, val candidates: List<UiElementInfo>) : GroundingResult()
+        object NotFound : GroundingResult()
+    }
+
     /**
-     * Resolves the target element with 100% precision:
-     * 1. If explicit element ID is supplied, finds that element.
-     * 2. If target is a toggle/switch for a specific setting (e.g. "Wireless Debugging"),
-     *    locates the label first and snaps to the adjacent switch on the same row.
-     * 3. Performs fuzzy semantic match across text, content description, and view IDs.
+     * Resolves the target element with strict disambiguation:
+     * returns SingleMatch, MultipleMatches (when >=2 distinct visible controls compete), or NotFound.
      */
-    fun findTargetElement(
+    fun findTargetElementDetailed(
         elements: List<UiElementInfo>,
         targetName: String,
         isToggleIntent: Boolean = false,
         elementId: Int? = null
-    ): UiElementInfo? {
+    ): GroundingResult {
         if (elementId != null && elementId > 0) {
-            elements.firstOrNull { it.id == elementId }?.let { return it }
+            elements.firstOrNull { it.id == elementId }?.let { return GroundingResult.SingleMatch(it) }
         }
 
         val query = targetName.trim().lowercase(Locale.ROOT)
-        if (query.isBlank()) return null
+        if (query.isBlank()) return GroundingResult.NotFound
 
         val cleanQuery = query.replace("[^a-zA-Z0-9]".toRegex(), "")
         val strippedQuery = query
@@ -201,79 +219,111 @@ class UiGroundingEngine {
 
         // Case 1: Toggle/Switch intent for a labeled item (e.g. "enable Wireless Debugging")
         if (isToggleIntent) {
-            // Find the label element first
-            val labelElement = elements.filter {
+            val labelMatches = deduplicateLogicalElements(elements.filter {
                 val text = it.text.lowercase(Locale.ROOT)
                 val desc = it.contentDescription.lowercase(Locale.ROOT)
                 val cleanText = text.replace("[^a-zA-Z0-9]".toRegex(), "")
-                text.contains(query) || desc.contains(query) || 
-                (cleanQuery.isNotEmpty() && cleanText.contains(cleanQuery)) ||
-                query.contains(text.takeIf { t -> t.length > 3 } ?: "____")
-            }.minByOrNull {
-                abs(it.primaryLabel.length - query.length)
+                text.contains(query) || desc.contains(query) ||
+                    (cleanQuery.isNotEmpty() && cleanText.contains(cleanQuery)) ||
+                    query.contains(text.takeIf { t -> t.length > 3 } ?: "____")
+            }.sortedBy { abs(it.primaryLabel.length - query.length) })
+
+            if (labelMatches.size > 1) {
+                // Only disambiguate if top matches point to distinct toggle rows
+                val topLen = labelMatches.first().primaryLabel.length
+                val competing = labelMatches.filter { abs(it.primaryLabel.length - topLen) <= 4 }
+                if (competing.size > 1 && competing.map { it.primaryLabel.lowercase(Locale.ROOT) }.distinct().size > 1) {
+                    return GroundingResult.MultipleMatches(targetName, competing.take(5))
+                }
             }
 
+            val labelElement = labelMatches.firstOrNull()
             if (labelElement != null) {
                 val adjacentSwitch = elements.filter {
                     it.isSwitchOrToggle() &&
-                    abs(it.bounds.centerY() - labelElement.bounds.centerY()) < 150 &&
-                    it.bounds.centerX() >= labelElement.bounds.centerX()
+                        abs(it.bounds.centerY() - labelElement.bounds.centerY()) < 150 &&
+                        it.bounds.centerX() >= labelElement.bounds.centerX()
                 }.minByOrNull {
                     abs(it.bounds.centerY() - labelElement.bounds.centerY())
                 }
 
                 if (adjacentSwitch != null) {
                     Log.i(TAG, "Grounded toggle intent: matched adjacent switch ${adjacentSwitch.id} for label '${labelElement.text}'")
-                    return adjacentSwitch
+                    return GroundingResult.SingleMatch(adjacentSwitch)
                 }
 
                 if (labelElement.isClickable || labelElement.isCheckable) {
-                    return labelElement
+                    return GroundingResult.SingleMatch(labelElement)
                 }
             }
         }
 
         // Case 2: Exact text or Normalized match (e.g. "TechGPTX" matches "TechGpt X")
-        elements.firstOrNull {
+        val exactMatches = deduplicateLogicalElements(elements.filter {
             val text = it.text.lowercase(Locale.ROOT)
             val desc = it.contentDescription.lowercase(Locale.ROOT)
             val cleanText = text.replace("[^a-zA-Z0-9]".toRegex(), "")
             val cleanDesc = desc.replace("[^a-zA-Z0-9]".toRegex(), "")
 
             text == query || desc == query ||
-            (cleanQuery.isNotEmpty() && (cleanText == cleanQuery || cleanDesc == cleanQuery)) ||
-            (cleanStrippedQuery.isNotEmpty() && (cleanText == cleanStrippedQuery || cleanDesc == cleanStrippedQuery))
-        }?.let { return it }
+                (cleanQuery.isNotEmpty() && (cleanText == cleanQuery || cleanDesc == cleanQuery)) ||
+                (cleanStrippedQuery.isNotEmpty() && (cleanText == cleanStrippedQuery || cleanDesc == cleanStrippedQuery))
+        })
+        if (exactMatches.size == 1) return GroundingResult.SingleMatch(exactMatches.first())
+        if (exactMatches.size > 1) {
+            return GroundingResult.MultipleMatches(targetName, exactMatches.take(5))
+        }
 
         // Case 3: Normalized Substring Containment (e.g. "techgpt" inside "techgptx")
-        elements.firstOrNull {
+        val substringMatches = deduplicateLogicalElements(elements.filter {
             val text = it.text.lowercase(Locale.ROOT)
             val desc = it.contentDescription.lowercase(Locale.ROOT)
             val cleanText = text.replace("[^a-zA-Z0-9]".toRegex(), "")
             val cleanDesc = desc.replace("[^a-zA-Z0-9]".toRegex(), "")
 
-            (cleanQuery.length >= 3 && (cleanText.contains(cleanQuery) || cleanQuery.contains(cleanText.takeIf { t -> t.length >= 3 } ?: "____"))) ||
-            (cleanStrippedQuery.length >= 3 && (cleanText.contains(cleanStrippedQuery) || cleanStrippedQuery.contains(cleanText.takeIf { t -> t.length >= 3 } ?: "____")))
-        }?.let { return it }
+            (cleanQuery.length >= 3 && (cleanText.contains(cleanQuery) || cleanDesc.contains(cleanQuery) ||
+                cleanQuery.contains(cleanText.takeIf { t -> t.length >= 3 } ?: "____"))) ||
+                (cleanStrippedQuery.length >= 3 && (cleanText.contains(cleanStrippedQuery) || cleanDesc.contains(cleanStrippedQuery) ||
+                    cleanStrippedQuery.contains(cleanText.takeIf { t -> t.length >= 3 } ?: "____")))
+        })
+        if (substringMatches.size == 1) return GroundingResult.SingleMatch(substringMatches.first())
+        if (substringMatches.size > 1) {
+            val distinctLabels = substringMatches.map { it.primaryLabel.trim().lowercase(Locale.ROOT) }.distinct()
+            if (distinctLabels.size > 1 || substringMatches.any { it.isClickable || it.isCheckable }) {
+                return GroundingResult.MultipleMatches(targetName, substringMatches.take(5))
+            }
+            return GroundingResult.SingleMatch(substringMatches.first())
+        }
 
         // Case 4: Token/Word Overlap (strictly restricted to interactive elements so random labels aren't clicked)
         val queryTokens = query.split("\\s+".toRegex()).filter { it.length > 2 }
         if (queryTokens.isNotEmpty()) {
             val interactiveElements = elements.filter { it.isClickable || it.isCheckable || it.isEditable }
             val requiredMatches = if (queryTokens.size >= 2) 2 else 1
-            val bestTokenMatch = interactiveElements.mapNotNull { el ->
+            val scored = interactiveElements.mapNotNull { el ->
                 val elText = el.primaryLabel.lowercase(Locale.ROOT)
                 val count = queryTokens.count { token -> elText.contains(token) }
                 if (count >= requiredMatches) el to count else null
-            }.maxWithOrNull(compareBy<Pair<UiElementInfo, Int>> { it.second }.thenBy { -it.first.primaryLabel.length })?.first
-            if (bestTokenMatch != null) {
-                return bestTokenMatch
+            }
+            if (scored.isNotEmpty()) {
+                val maxScore = scored.maxOf { it.second }
+                val topCandidates = deduplicateLogicalElements(
+                    scored.filter { it.second == maxScore }
+                        .sortedBy { it.first.primaryLabel.length }
+                        .map { it.first }
+                )
+                if (topCandidates.size == 1) return GroundingResult.SingleMatch(topCandidates.first())
+                if (topCandidates.size > 1) {
+                    return GroundingResult.MultipleMatches(targetName, topCandidates.take(5))
+                }
             }
         }
 
         // Case 5: Search input intent ("search", "find", "query")
         if (query.contains("search") || query.contains("type") || query.contains("find")) {
-            elements.firstOrNull { it.isEditable }?.let { return it }
+            val editables = deduplicateLogicalElements(elements.filter { it.isEditable })
+            if (editables.size == 1) return GroundingResult.SingleMatch(editables.first())
+            if (editables.size > 1) return GroundingResult.MultipleMatches(targetName, editables.take(5))
         }
 
         // Case 6: Spatial position or generic image matching (e.g. "image at top-center", "first photo", "photo at top right")
@@ -292,16 +342,129 @@ class UiGroundingEngine {
                     val elSpatial = getSpatialPosition(el.bounds, dynamicWidth, dynamicHeight).lowercase(Locale.ROOT)
                     elSpatial == normSpatial
                 }
-                if (matched != null) return matched
+                if (matched != null) return GroundingResult.SingleMatch(matched)
             }
         }
 
         if (query == "image" || query == "photo" || query == "thumbnail" || query == "picture" ||
-            query.contains("first photo") || query.contains("first image")) {
-            elements.firstOrNull { it.isImageOrThumbnail }?.let { return it }
+            query.contains("first photo") || query.contains("first image")
+        ) {
+            elements.firstOrNull { it.isImageOrThumbnail }?.let { return GroundingResult.SingleMatch(it) }
         }
 
-        return null
+        return GroundingResult.NotFound
+    }
+
+    /**
+     * Resolves an editable input field strictly without silent wrong-field fallback.
+     */
+    fun findEditableInputDetailed(
+        elements: List<UiElementInfo>,
+        targetInputName: String?
+    ): GroundingResult {
+        val editables = deduplicateLogicalElements(elements.filter { it.isEditable })
+        if (editables.isEmpty()) return GroundingResult.NotFound
+
+        val requested = targetInputName?.trim().orEmpty()
+        if (requested.isBlank()) {
+            return if (editables.size == 1) {
+                GroundingResult.SingleMatch(editables.first())
+            } else {
+                GroundingResult.MultipleMatches("input field", editables.take(5))
+            }
+        }
+
+        val query = requested.lowercase(Locale.ROOT)
+        val cleanQuery = query.replace("[^a-zA-Z0-9]".toRegex(), "")
+        val directMatches = deduplicateLogicalElements(editables.filter { el ->
+            val label = "${el.text} ${el.contentDescription} ${el.viewId}".lowercase(Locale.ROOT)
+            val cleanLabel = label.replace("[^a-zA-Z0-9]".toRegex(), "")
+            label.contains(query) || (cleanQuery.length >= 2 && cleanLabel.contains(cleanQuery))
+        })
+
+        if (directMatches.size == 1) return GroundingResult.SingleMatch(directMatches.first())
+        if (directMatches.size > 1) return GroundingResult.MultipleMatches(requested, directMatches.take(5))
+
+        // Match via nearby non-editable label on the same form row
+        val labelEl = elements.firstOrNull { !it.isEditable && it.primaryLabel.lowercase(Locale.ROOT).contains(query) }
+        if (labelEl != null) {
+            val rowEditable = editables.minByOrNull { abs(it.bounds.centerY() - labelEl.bounds.centerY()) }
+            if (rowEditable != null && abs(rowEditable.bounds.centerY() - labelEl.bounds.centerY()) <= 160) {
+                return GroundingResult.SingleMatch(rowEditable)
+            }
+        }
+        return GroundingResult.NotFound
+    }
+
+    /**
+     * Legacy convenience wrapper returning the single element or first match.
+     */
+    fun findTargetElement(
+        elements: List<UiElementInfo>,
+        targetName: String,
+        isToggleIntent: Boolean = false,
+        elementId: Int? = null
+    ): UiElementInfo? {
+        return when (val res = findTargetElementDetailed(elements, targetName, isToggleIntent, elementId)) {
+            is GroundingResult.SingleMatch -> res.element
+            is GroundingResult.MultipleMatches -> res.candidates.firstOrNull()
+            is GroundingResult.NotFound -> null
+        }
+    }
+
+    /**
+     * Merges nested parent+child nodes that represent the same visual button/row
+     * while preserving distinct items on different rows/columns.
+     */
+    private fun deduplicateLogicalElements(candidates: List<UiElementInfo>): List<UiElementInfo> {
+        if (candidates.size <= 1) return candidates
+        val sorted = candidates.sortedWith(
+            compareByDescending<UiElementInfo> { it.isClickable || it.isCheckable || it.isEditable }
+                .thenBy { it.bounds.top }
+                .thenBy { it.bounds.left }
+        )
+        val unique = mutableListOf<UiElementInfo>()
+        for (item in sorted) {
+            val itemLabel = item.primaryLabel.trim().lowercase(Locale.ROOT)
+            val duplicatesExisting = unique.any { kept ->
+                val keptLabel = kept.primaryLabel.trim().lowercase(Locale.ROOT)
+                val sameBox = Rect.intersects(kept.bounds, item.bounds) &&
+                    abs(kept.bounds.centerY() - item.bounds.centerY()) < 48 &&
+                    abs(kept.bounds.centerX() - item.bounds.centerX()) < 140
+                val sameRowSameLabel = itemLabel.isNotBlank() && keptLabel == itemLabel &&
+                    abs(kept.bounds.centerY() - item.bounds.centerY()) < 60
+                sameBox || sameRowSameLabel
+            }
+            if (!duplicatesExisting) {
+                unique.add(item)
+            }
+        }
+        return unique
+    }
+
+    /**
+     * Builds a deterministic fingerprint of the current UI tree for before/after no-op detection.
+     */
+    fun buildScreenFingerprint(
+        root: AccessibilityNodeInfo?,
+        elements: List<UiElementInfo>
+    ): String {
+        val (pkg, title) = extractScreenContext(root, elements)
+        val focusedBounds = Rect()
+        val focusedNode = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        focusedNode?.getBoundsInScreen(focusedBounds)
+        val focusedSig = if (focusedNode != null) {
+            "${focusedNode.viewIdResourceName ?: ""}:${focusedNode.text ?: ""}@${focusedBounds.left},${focusedBounds.top}"
+        } else ""
+
+        return buildScreenFingerprintFromParts(
+            pkg = pkg,
+            title = title,
+            focusedSig = focusedSig,
+            items = elements.take(45).map {
+                "${it.primaryLabel.trim()}|${it.isChecked}|${it.isEditable}|${it.bounds.left},${it.bounds.top},${it.bounds.right},${it.bounds.bottom}"
+            }
+        )
     }
 
     fun extractScreenContext(root: AccessibilityNodeInfo?, elements: List<UiElementInfo>): Pair<String, String> {
