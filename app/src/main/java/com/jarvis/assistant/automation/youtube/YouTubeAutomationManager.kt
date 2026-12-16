@@ -2,10 +2,8 @@ package com.jarvis.assistant.automation.youtube
 
 import android.content.Context
 import android.content.Intent
-import android.media.AudioManager
 import android.net.Uri
 import android.util.Log
-import android.view.KeyEvent
 import com.google.gson.JsonParser
 import com.jarvis.assistant.data.preferences.YouTubePreferences
 import com.jarvis.assistant.util.ActivityLauncherHelper
@@ -30,8 +28,6 @@ class YouTubeAutomationManager(
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
-
-    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     suspend fun playVideo(query: String): String = withContext(Dispatchers.IO) {
         val playResult = YouTubeController.searchAndPlay(context, query, preferences.youtubeApiKey)

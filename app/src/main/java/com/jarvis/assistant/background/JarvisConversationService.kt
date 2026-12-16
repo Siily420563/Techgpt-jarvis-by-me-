@@ -365,8 +365,7 @@ class JarvisConversationService : Service() {
                 instance.gateOpenedInCurrentUtterance = false
                 instance.audioPlayer?.flush()
                 synchronized(instance.preRollLock) { instance.preRollBuffer.clear() }
-                instance.currentTurnAssistantText.clear()
-                instance.currentTurnUserText.clear()
+                instance.clearTurnTranscripts()
                 _liveUserTranscript.value = ""
                 _liveAssistantResponse.value = ""
                 instance.hasExecutedCommandInCurrentTurn = false
@@ -383,10 +382,54 @@ class JarvisConversationService : Service() {
     private var liveWebSocket: GeminiLiveWebSocket? = null
     private var connectWebSocketJob: Job? = null
     private var inactivityJob: Job? = null
+    private val transcriptLock = Any()
     private val currentTurnAssistantText = StringBuilder()
     private val currentTurnUserText = StringBuilder()
+
+    private fun clearTurnTranscripts() {
+        synchronized(transcriptLock) {
+            currentTurnAssistantText.clear()
+            currentTurnUserText.clear()
+        }
+    }
+
+    private fun appendAssistantTranscript(chunk: String): String = synchronized(transcriptLock) {
+        currentTurnAssistantText.append(chunk)
+        currentTurnAssistantText.toString()
+    }
+
+    private fun clearAssistantTranscript() {
+        synchronized(transcriptLock) {
+            currentTurnAssistantText.clear()
+        }
+    }
+
+    private fun appendUserTranscriptWord(word: String): String = synchronized(transcriptLock) {
+        if (currentTurnUserText.isNotEmpty() && !currentTurnUserText.endsWith(" ")) {
+            currentTurnUserText.append(" ")
+        }
+        currentTurnUserText.append(word)
+        currentTurnUserText.toString()
+    }
+
+    private fun clearUserTranscript() {
+        synchronized(transcriptLock) {
+            currentTurnUserText.clear()
+        }
+    }
+
+    private fun snapshotTurnTranscripts(): Pair<String, String> = synchronized(transcriptLock) {
+        currentTurnUserText.toString() to currentTurnAssistantText.toString()
+    }
+
+    private fun getUserTranscriptSnapshot(): String = synchronized(transcriptLock) {
+        currentTurnUserText.toString()
+    }
+
+    @Volatile
     private var lastUserSpeechDetectedTime = 0L
     private var utteranceStartTimeMs = 0L
+    @Volatile
     private var lastPlaybackEndTime = 0L
     private var hasSpeechInCurrentUtterance = false
     private var hasSignalledUtteranceEnd = false
@@ -686,8 +729,7 @@ class JarvisConversationService : Service() {
         gateOpenedInCurrentUtterance = false
         suppressAudioUntilTurnComplete = false
         activeTurnGeneration.incrementAndGet()
-        currentTurnAssistantText.clear()
-        currentTurnUserText.clear()
+        clearTurnTranscripts()
         startInactivityTimer()
         _conversationState.value = ConversationState.IDLE
         updateNotification()
@@ -697,7 +739,9 @@ class JarvisConversationService : Service() {
                 if (isPlaying) {
                     _conversationState.value = ConversationState.SPEAKING
                 } else {
-                    lastPlaybackEndTime = System.currentTimeMillis()
+                    val nowMs = System.currentTimeMillis()
+                    lastPlaybackEndTime = nowMs
+                    lastUserSpeechDetectedTime = nowMs
                     // Immediately release any proactive speech guard as soon as assistant finishes speaking
                     // so incoming call commands ("Uthao call", "Call cut karo") are heard with 0 delay!
                     proactiveSpeechGuardUntilMs = 0L
@@ -833,11 +877,9 @@ class JarvisConversationService : Service() {
                             thinkingTimeoutJob?.cancel()
                             thinkingTimeoutJob = null
                             suppressAudioUntilTurnComplete = false
-                            synchronized(currentTurnAssistantText) {
-                                currentTurnAssistantText.append(textChunk)
-                            }
-                            _liveAssistantResponse.value = currentTurnAssistantText.toString().trim()
-                            val assistantText = currentTurnAssistantText.toString().lowercase(Locale.ROOT)
+                            val fullAssistantText = appendAssistantTranscript(textChunk)
+                            _liveAssistantResponse.value = fullAssistantText.trim()
+                            val assistantText = fullAssistantText.lowercase(Locale.ROOT)
                             Log.d("JarvisService", "Assistant text so far: '$assistantText'")
                         }
 
@@ -846,20 +888,20 @@ class JarvisConversationService : Service() {
                             isTurnCompletedByServer = false
                             suppressAudioUntilTurnComplete = false
                             val trimmed = textChunk.trim()
-                            if (trimmed.isNotEmpty()) {
+                            val fullUserText = if (trimmed.isNotEmpty()) {
                                 // User responded during the 10s post-notification window -> keep session active!
                                 isPostNotificationWindow = false
                                 cancelPostNotificationStandbyTimer()
-                                if (currentTurnUserText.isNotEmpty() && !currentTurnUserText.endsWith(" ")) {
-                                    currentTurnUserText.append(" ")
-                                }
-                                currentTurnUserText.append(trimmed)
-                                _liveUserTranscript.value = currentTurnUserText.toString().trim()
+                                val updated = appendUserTranscriptWord(trimmed)
+                                _liveUserTranscript.value = updated.trim()
                                 if (_conversationState.value == ConversationState.IDLE) {
                                     _conversationState.value = ConversationState.LISTENING
                                 }
+                                updated
+                            } else {
+                                getUserTranscriptSnapshot()
                             }
-                            val userText = currentTurnUserText.toString().lowercase(Locale.ROOT)
+                            val userText = fullUserText.lowercase(Locale.ROOT)
 
                             // Only consume verbal confirmation when a payment/risk confirmation is actually pending
                             if (com.jarvis.assistant.automation.safety.ExecutionSafetyGate.hasPendingConfirmation()) {
@@ -911,7 +953,7 @@ class JarvisConversationService : Service() {
                             activeTurnGeneration.incrementAndGet()
                             gateOpenedInCurrentUtterance = false
                             audioPlayer?.flush()
-                            currentTurnAssistantText.clear()
+                            clearAssistantTranscript()
                             _liveAssistantResponse.value = ""
                             hasExecutedCommandInCurrentTurn = false
                             lastHandledCommandText = ""
@@ -920,7 +962,7 @@ class JarvisConversationService : Service() {
                                 (System.currentTimeMillis() - lastUserSpeechDetectedTime < 800L)
                             if (!userActivelySpeaking) {
                                 synchronized(preRollLock) { preRollBuffer.clear() }
-                                currentTurnUserText.clear()
+                                clearUserTranscript()
                                 _liveUserTranscript.value = ""
                                 hasSpeechInCurrentUtterance = false
                                 hasSignalledUtteranceEnd = false
@@ -948,8 +990,9 @@ class JarvisConversationService : Service() {
                             ) {
                                 _conversationState.value = ConversationState.IDLE
                             }
-                            val userUtterance = currentTurnUserText.toString().trim()
-                            val assistantText = currentTurnAssistantText.toString().lowercase(Locale.ROOT)
+                            val (rawUserSnapshot, rawAssistantSnapshot) = snapshotTurnTranscripts()
+                            val userUtterance = rawUserSnapshot.trim()
+                            val assistantText = rawAssistantSnapshot.lowercase(Locale.ROOT)
                             val isAskingOrRefusing = assistantText.contains("?") ||
                                 assistantText.contains("not understand") ||
                                 assistantText.contains("didn't understand") ||
@@ -1992,8 +2035,7 @@ class JarvisConversationService : Service() {
         gateOpenedInCurrentUtterance = false
         synchronized(preRollLock) { preRollBuffer.clear() }
         audioPlayer?.flush()
-        currentTurnAssistantText.clear()
-        currentTurnUserText.clear()
+        clearTurnTranscripts()
         _liveUserTranscript.value = ""
         _liveAssistantResponse.value = ""
         hasExecutedCommandInCurrentTurn = false
@@ -2107,8 +2149,7 @@ class JarvisConversationService : Service() {
                         hasSpeechInCurrentUtterance = true
                         hasSignalledUtteranceEnd = false
                         gateOpenedInCurrentUtterance = true
-                        currentTurnUserText.clear()
-                        currentTurnAssistantText.clear()
+                        clearTurnTranscripts()
                         _liveUserTranscript.value = ""
                         _liveAssistantResponse.value = ""
                         hasExecutedCommandInCurrentTurn = false
@@ -2147,8 +2188,7 @@ class JarvisConversationService : Service() {
                     cancelPostNotificationStandbyTimer()
                     if (!hasSpeechInCurrentUtterance) {
                         utteranceStartTimeMs = now
-                        currentTurnUserText.clear()
-                        currentTurnAssistantText.clear()
+                        clearTurnTranscripts()
                         _liveUserTranscript.value = ""
                         _liveAssistantResponse.value = ""
                         hasExecutedCommandInCurrentTurn = false
@@ -2164,11 +2204,13 @@ class JarvisConversationService : Service() {
                 // Ringing Call Safety: execute clear spoken call decision even if ringtone stays loud
                 if (isCallRingingNow &&
                     hasSpeechInCurrentUtterance &&
-                    (now - utteranceStartTimeMs > 3500L) &&
-                    currentTurnUserText.trim().isNotEmpty()
+                    (now - utteranceStartTimeMs > 3500L)
                 ) {
-                    hasSpeechInCurrentUtterance = false
-                    checkAndExecuteCommand(currentTurnUserText.toString())
+                    val userTextNow = getUserTranscriptSnapshot()
+                    if (userTextNow.trim().isNotEmpty()) {
+                        hasSpeechInCurrentUtterance = false
+                        checkAndExecuteCommand(userTextNow)
+                    }
                 }
             } else {
                 consecutiveVoicedFrames = 0
@@ -2181,7 +2223,8 @@ class JarvisConversationService : Service() {
                     _audioFrequency.value = frequencyData
 
                     if (silentDuration > uiPauseThresholdMs) {
-                        val hasValidUtterance = currentTurnUserText.trim().isNotEmpty() ||
+                        val userTextNow = getUserTranscriptSnapshot()
+                        val hasValidUtterance = userTextNow.trim().isNotEmpty() ||
                             totalVoicedFramesInCurrentUtterance >= 8
 
                         hasSpeechInCurrentUtterance = false
@@ -2189,8 +2232,8 @@ class JarvisConversationService : Service() {
                         totalVoicedFramesInCurrentUtterance = 0
 
                         if (hasValidUtterance) {
-                            if (isCallRingingNow && !hasExecutedCommandInCurrentTurn && currentTurnUserText.trim().isNotEmpty()) {
-                                checkAndExecuteCommand(currentTurnUserText.toString())
+                            if (isCallRingingNow && !hasExecutedCommandInCurrentTurn && userTextNow.trim().isNotEmpty()) {
+                                checkAndExecuteCommand(userTextNow)
                             }
                             _conversationState.value = ConversationState.THINKING
                             thinkingTimeoutJob?.cancel()
@@ -2385,9 +2428,11 @@ class JarvisConversationService : Service() {
 
     private fun finalizeTurn() {
         isTurnCompletedByServer = false
-        val rawReply = currentTurnAssistantText.toString().trim()
+        val (rawQuerySnapshot, rawReplySnapshot) = snapshotTurnTranscripts()
+        clearTurnTranscripts()
+        val rawReply = rawReplySnapshot.trim()
         val reply = rawReply.replace(Regex("\\s+"), " ")
-        val rawQuery = currentTurnUserText.toString().trim()
+        val rawQuery = rawQuerySnapshot.trim()
         val query = rawQuery.replace(Regex("\\s+"), " ")
         val app = application as? JarvisApp
 
@@ -2405,8 +2450,6 @@ class JarvisConversationService : Service() {
                 jarvisText = reply
             )
         }
-        currentTurnAssistantText.clear()
-        currentTurnUserText.clear()
         _liveUserTranscript.value = ""
         _liveAssistantResponse.value = ""
         hasSpeechInCurrentUtterance = false
@@ -2440,7 +2483,7 @@ class JarvisConversationService : Service() {
                 _isSessionOn.value &&
                 isPostNotificationWindow &&
                 !hasSpeechInCurrentUtterance &&
-                currentTurnUserText.isEmpty() &&
+                getUserTranscriptSnapshot().isEmpty() &&
                 _conversationState.value != ConversationState.SPEAKING &&
                 _conversationState.value != ConversationState.THINKING &&
                 (application as? JarvisApp)?.callManager?.hasRingingCall() != true
@@ -2469,8 +2512,7 @@ class JarvisConversationService : Service() {
         finalizeTurn()
 
 
-        currentTurnAssistantText.clear()
-        currentTurnUserText.clear()
+        clearTurnTranscripts()
         hasSpeechInCurrentUtterance = false
         hasSignalledUtteranceEnd = false
 
@@ -2496,10 +2538,14 @@ class JarvisConversationService : Service() {
 
     private fun startInactivityTimer() {
         inactivityJob?.cancel()
-        inactivityJob = serviceScope.launch {
+        inactivityJob = serviceScope.launch(Dispatchers.Main) {
             while (isActive && _isSessionOn.value) {
                 delay(15_000)
-                if (System.currentTimeMillis() - lastUserSpeechDetectedTime >= INACTIVITY_TIMEOUT_MS) {
+                if (activeToolCalls.get() == 0 &&
+                    audioPlayer?.isPlaying() != true &&
+                    !hasSpeechInCurrentUtterance &&
+                    System.currentTimeMillis() - lastUserSpeechDetectedTime >= INACTIVITY_TIMEOUT_MS
+                ) {
                     enterStandby(announce = false)
                 }
             }
@@ -2516,8 +2562,7 @@ class JarvisConversationService : Service() {
         isPendingBackgroundTransition = false
         stopActiveConversation()
         (application as? JarvisApp)?.voiceVolumeGuard?.restorePreviousVolumeIfNeeded()
-        currentTurnAssistantText.clear()
-        currentTurnUserText.clear()
+        clearTurnTranscripts()
         hasSpeechInCurrentUtterance = false
         hasSignalledUtteranceEnd = false
         _isStandby.value = true
@@ -2718,8 +2763,7 @@ class JarvisConversationService : Service() {
         vibrateBriefly()
         com.jarvis.assistant.audio.JarvisSoundEffects.playWakeSound()
         exitStandbyListening()
-        currentTurnAssistantText.clear()
-        currentTurnUserText.clear()
+        clearTurnTranscripts()
         hasSpeechInCurrentUtterance = false
         hasSignalledUtteranceEnd = false
         serviceScope.launch { _wakeEvents.emit(Unit) }
@@ -2750,6 +2794,7 @@ class JarvisConversationService : Service() {
 
     private fun fullStop() {
         stopActiveConversation()
+        com.jarvis.assistant.vision.ScreenCaptureManager.getInstance().stopCapture()
         exitStandbyListening()
         _isStandby.value = false
         releaseWakeLock()
@@ -2795,6 +2840,7 @@ class JarvisConversationService : Service() {
 
     override fun onDestroy() {
         stopActiveConversation()
+        com.jarvis.assistant.vision.ScreenCaptureManager.getInstance().stopCapture()
         exitStandbyListening()
         try {
             voskSpeechService?.stop()

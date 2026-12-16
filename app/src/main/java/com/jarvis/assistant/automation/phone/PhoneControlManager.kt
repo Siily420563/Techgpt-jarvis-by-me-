@@ -164,15 +164,15 @@ class PhoneControlManager(
         )
     }
 
-    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
 
     @Volatile
     private var isFlashlightOn = false
 
     init {
         try {
-            cameraManager.registerTorchCallback(object : CameraManager.TorchCallback() {
+            cameraManager?.registerTorchCallback(object : CameraManager.TorchCallback() {
                 override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
                     val torchId = findTorchCameraId()
                     if (torchId == null || cameraId == torchId) {
@@ -292,10 +292,11 @@ class PhoneControlManager(
     // -------------------------------------------------------------
 
     fun setVolumePercent(percent: Int): String {
+        val am = audioManager ?: return "Audio service unavailable."
         val clamped = percent.coerceIn(0, 100)
-        val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val maxVolume = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val minVolume = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try { audioManager.getStreamMinVolume(AudioManager.STREAM_MUSIC) } catch (_: Exception) { 0 }
+            try { am.getStreamMinVolume(AudioManager.STREAM_MUSIC) } catch (_: Exception) { 0 }
         } else 0
         val targetVolume = if (clamped == 0) {
             minVolume
@@ -307,30 +308,30 @@ class PhoneControlManager(
             val applyVolume = Runnable {
                 try {
                     if (clamped > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        if (audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
-                            audioManager.adjustStreamVolume(
+                        if (am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                            am.adjustStreamVolume(
                                 AudioManager.STREAM_MUSIC,
                                 AudioManager.ADJUST_UNMUTE,
                                 0
                             )
                         }
                     }
-                    audioManager.setStreamVolume(
+                    am.setStreamVolume(
                         AudioManager.STREAM_MUSIC,
                         targetVolume,
                         AudioManager.FLAG_SHOW_UI
                     )
                     // Fallback step loop if OEM ROM ignored direct setStreamVolume
-                    var actual = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    var actual = am.getStreamVolume(AudioManager.STREAM_MUSIC)
                     var guard = 0
                     while (actual != targetVolume && guard < maxVolume) {
                         val dir = if (targetVolume > actual) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
-                        audioManager.adjustStreamVolume(
+                        am.adjustStreamVolume(
                             AudioManager.STREAM_MUSIC,
                             dir,
                             AudioManager.FLAG_SHOW_UI
                         )
-                        val next = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        val next = am.getStreamVolume(AudioManager.STREAM_MUSIC)
                         if (next == actual) break
                         actual = next
                         guard++
@@ -344,7 +345,7 @@ class PhoneControlManager(
             if (Looper.myLooper() != Looper.getMainLooper()) {
                 Handler(Looper.getMainLooper()).post {
                     try {
-                        audioManager.setStreamVolume(
+                        am.setStreamVolume(
                             AudioManager.STREAM_MUSIC,
                             targetVolume,
                             AudioManager.FLAG_SHOW_UI
@@ -366,8 +367,9 @@ class PhoneControlManager(
     }
 
     fun adjustVolume(increase: Boolean): String {
-        val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val am = audioManager ?: return "Audio service unavailable."
+        val maxVolume = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val currentVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
         // Use confirmed 20% steps for noticeable, reliable jumps on STREAM_MUSIC
         val step = max(1, (maxVolume * 0.20).roundToInt())
         val targetVolume = (if (increase) currentVolume + step else currentVolume - step).coerceIn(0, maxVolume)
@@ -376,24 +378,24 @@ class PhoneControlManager(
             val applyAdjust = Runnable {
                 try {
                     if (increase && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-                        audioManager.isStreamMute(AudioManager.STREAM_MUSIC)
+                        am.isStreamMute(AudioManager.STREAM_MUSIC)
                     ) {
-                        audioManager.adjustStreamVolume(
+                        am.adjustStreamVolume(
                             AudioManager.STREAM_MUSIC,
                             AudioManager.ADJUST_UNMUTE,
                             0
                         )
                     }
-                    audioManager.setStreamVolume(
+                    am.setStreamVolume(
                         AudioManager.STREAM_MUSIC,
                         targetVolume,
                         AudioManager.FLAG_SHOW_UI
                     )
-                    val afterSet = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    val afterSet = am.getStreamVolume(AudioManager.STREAM_MUSIC)
                     if (afterSet == currentVolume && currentVolume != targetVolume) {
                         val dir = if (increase) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
                         repeat(step) {
-                            audioManager.adjustStreamVolume(
+                            am.adjustStreamVolume(
                                 AudioManager.STREAM_MUSIC,
                                 dir,
                                 AudioManager.FLAG_SHOW_UI
@@ -406,11 +408,11 @@ class PhoneControlManager(
             }
 
             applyAdjust.run()
-            val finalVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val finalVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
             if (Looper.myLooper() != Looper.getMainLooper()) {
                 Handler(Looper.getMainLooper()).post {
                     try {
-                        audioManager.setStreamVolume(
+                        am.setStreamVolume(
                             AudioManager.STREAM_MUSIC,
                             finalVol,
                             AudioManager.FLAG_SHOW_UI
@@ -533,13 +535,16 @@ class PhoneControlManager(
             "Unknown"
         }
 
-        val ringerLabel = when (audioManager.ringerMode) {
+        val am = audioManager
+        val ringerLabel = when (am?.ringerMode) {
             AudioManager.RINGER_MODE_SILENT -> "Silent"
             AudioManager.RINGER_MODE_VIBRATE -> "Vibrate"
             else -> "Normal"
         }
-        val mediaMax = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val mediaVolPct = ((audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f) / mediaMax).roundToInt()
+        val mediaVolPct = if (am != null) {
+            val mediaMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            ((am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f) / mediaMax).roundToInt()
+        } else 0
 
         val brightnessPct = try {
             val f = Settings.System.getFloat(context.contentResolver, "screen_brightness_float")
@@ -703,9 +708,10 @@ class PhoneControlManager(
     // -------------------------------------------------------------
 
     fun setFlashlight(enabled: Boolean): String {
+        val cm = cameraManager ?: return "No flashlight hardware detected on this device."
         return try {
             val cameraId = findTorchCameraId() ?: return "No flashlight hardware detected on this device."
-            cameraManager.setTorchMode(cameraId, enabled)
+            cm.setTorchMode(cameraId, enabled)
             isFlashlightOn = enabled
             if (enabled) "Flashlight turned on." else "Flashlight turned off."
         } catch (e: Exception) {
@@ -719,11 +725,12 @@ class PhoneControlManager(
     }
 
     private fun findTorchCameraId(): String? {
+        val cm = cameraManager ?: return null
         return try {
-            val ids = cameraManager.cameraIdList
+            val ids = cm.cameraIdList
             // 1. Back-facing camera with flash
             for (id in ids) {
-                val chars = cameraManager.getCameraCharacteristics(id)
+                val chars = cm.getCameraCharacteristics(id)
                 val flashAvailable = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
                 val lensFacing = chars.get(CameraCharacteristics.LENS_FACING)
                 if (flashAvailable && lensFacing == CameraCharacteristics.LENS_FACING_BACK) {
@@ -732,7 +739,7 @@ class PhoneControlManager(
             }
             // 2. Any camera with flash available
             for (id in ids) {
-                val chars = cameraManager.getCameraCharacteristics(id)
+                val chars = cm.getCameraCharacteristics(id)
                 if (chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true) {
                     return id
                 }

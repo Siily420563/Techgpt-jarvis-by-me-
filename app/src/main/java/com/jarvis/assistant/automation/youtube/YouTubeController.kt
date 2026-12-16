@@ -150,11 +150,18 @@ object YouTubeController {
             }
 
             val encoded = Uri.encode(cleanQ)
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded&gl=IN&hl=en")).apply {
-                setPackage("com.google.android.youtube")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val candidatePackages = listOf("com.google.android.youtube", "app.revanced.android.youtube")
+            var launched = false
+            for (pkg in candidatePackages) {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded&gl=IN&hl=en")).apply {
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+                if (ActivityLauncherHelper.startActivitySafely(context, intent)) {
+                    launched = true
+                    break
+                }
             }
-            val launched = ActivityLauncherHelper.startActivitySafely(context, intent)
             if (!launched) {
                 JarvisAccessibilityService.cancelYouTubeAutoPlay()
                 PlayResult(false, null, "Couldn't open YouTube.")
@@ -178,23 +185,24 @@ object YouTubeController {
         val cleanQ = cleanQuery(query)
         return try {
             val encoded = Uri.encode(cleanQ)
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded&gl=IN&hl=en")).apply {
-                setPackage("com.google.android.youtube")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            val ok = ActivityLauncherHelper.startActivitySafely(context, intent)
-            if (ok) {
-                PlayResult(true, null, "Showing YouTube search results for \"$cleanQ\".")
-            } else {
-                val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded&gl=IN&hl=en")).apply {
+            val candidatePackages = listOf("com.google.android.youtube", "app.revanced.android.youtube")
+            for (pkg in candidatePackages) {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded&gl=IN&hl=en")).apply {
+                    setPackage(pkg)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                val webOk = ActivityLauncherHelper.startActivitySafely(context, webIntent)
-                if (webOk) {
-                    PlayResult(true, null, "Showing YouTube search results for \"$cleanQ\".")
-                } else {
-                    PlayResult(false, null, "Couldn't open YouTube search results.")
+                if (ActivityLauncherHelper.startActivitySafely(context, intent)) {
+                    return PlayResult(true, null, "Showing YouTube search results for \"$cleanQ\".")
                 }
+            }
+            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded&gl=IN&hl=en")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val webOk = ActivityLauncherHelper.startActivitySafely(context, webIntent)
+            if (webOk) {
+                PlayResult(true, null, "Showing YouTube search results for \"$cleanQ\".")
+            } else {
+                PlayResult(false, null, "Couldn't open YouTube search results.")
             }
         } catch (e: Exception) {
             android.util.Log.e("YouTubeController", "YouTube search intent failed", e)
@@ -204,30 +212,29 @@ object YouTubeController {
 
     /** Opens a specific video ID directly in the YouTube app's player. */
     fun playVideoId(context: Context, videoId: String): Boolean {
+        val candidatePackages = listOf("com.google.android.youtube", "app.revanced.android.youtube")
         return try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$videoId")).apply {
-                setPackage("com.google.android.youtube")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            }
-            val launched = ActivityLauncherHelper.startActivitySafely(context, intent)
-            if (launched) {
-                true
-            } else {
-                val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$videoId")).apply {
-                    setPackage("com.google.android.youtube")
+            for (pkg in candidatePackages) {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$videoId")).apply {
+                    setPackage(pkg)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 }
-                val launchedApp = ActivityLauncherHelper.startActivitySafely(context, appIntent)
-                if (launchedApp) {
-                    true
-                } else {
-                    val webIntent = Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("https://www.youtube.com/watch?v=$videoId")
-                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                    ActivityLauncherHelper.startActivitySafely(context, webIntent)
+                if (ActivityLauncherHelper.startActivitySafely(context, intent)) {
+                    return true
+                }
+                val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$videoId")).apply {
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+                if (ActivityLauncherHelper.startActivitySafely(context, appIntent)) {
+                    return true
                 }
             }
+            val webIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://www.youtube.com/watch?v=$videoId")
+            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            ActivityLauncherHelper.startActivitySafely(context, webIntent)
         } catch (e: Exception) {
             android.util.Log.e("YouTubeController", "Deep link play failed, trying web fallback", e)
             try {

@@ -101,32 +101,39 @@ class MemoryManager(
     // --- Short-Term Memory ---
     private val _shortTermHistory = MutableStateFlow<List<ChatTurn>>(emptyList())
     val shortTermHistory: StateFlow<List<ChatTurn>> = _shortTermHistory.asStateFlow()
+    private val shortTermLock = Any()
     private val shortTermSummary = StringBuilder()
 
     fun addShortTermTurn(userText: String, jarvisText: String) {
-        val current = _shortTermHistory.value.toMutableList()
-        val turn = ChatTurn(
-            userTranscript = userText.trim(),
-            jarvisResponse = jarvisText.trim()
-        )
-        current.add(turn)
+        synchronized(shortTermLock) {
+            val current = _shortTermHistory.value.toMutableList()
+            val turn = ChatTurn(
+                userTranscript = userText.trim(),
+                jarvisResponse = jarvisText.trim()
+            )
+            current.add(turn)
 
-        if (current.size > MAX_SHORT_TERM_TURNS) {
-            val pruned = current.removeAt(0)
-            if (shortTermSummary.length < 500) {
-                shortTermSummary.append("${pruned.userTranscript} -> ${pruned.jarvisResponse}; ")
+            if (current.size > MAX_SHORT_TERM_TURNS) {
+                val pruned = current.removeAt(0)
+                if (shortTermSummary.length < 500) {
+                    shortTermSummary.append("${pruned.userTranscript} -> ${pruned.jarvisResponse}; ")
+                }
             }
+            _shortTermHistory.value = current
         }
-        _shortTermHistory.value = current
     }
 
     fun clearShortTermMemory() {
-        _shortTermHistory.value = emptyList()
-        shortTermSummary.clear()
+        synchronized(shortTermLock) {
+            _shortTermHistory.value = emptyList()
+            shortTermSummary.clear()
+        }
     }
 
     fun getShortTermContextSummary(): String {
-        return shortTermSummary.toString().trim()
+        return synchronized(shortTermLock) {
+            shortTermSummary.toString().trim()
+        }
     }
 
     // --- Active Rule & Long-Term Memory CRUD (Save, Implement, Edit, Delete) ---
@@ -541,7 +548,7 @@ class MemoryManager(
                 value = clean
             )
             if (currentFav.equals(clean, ignoreCase = true)) {
-                repository.deleteMemoriesByKeyword("favorite_song")
+                repository.deleteMemoryByKey("favorite_song")
                 repository.saveMemory(
                     rawText = "User's favorite song is $clean",
                     category = MemoryEntity.CATEGORY_PREFERENCES,
@@ -676,7 +683,7 @@ class MemoryManager(
                 val ageInt = ageStr.toIntOrNull()
                 if (ageInt != null && ageInt in 5..110) {
                     preferences.userAge = ageStr
-                    repository.deleteMemoriesByKeyword("age")
+                    repository.deleteMemoryByKey("age")
                     repository.saveMemory(
                         rawText = "User is $ageStr years old",
                         category = MemoryEntity.CATEGORY_PERSONAL,
@@ -695,7 +702,7 @@ class MemoryManager(
                 val nonLocs = listOf("here", "there", "home", "house", "city", "room", "india", "earth")
                 if (loc.isNotBlank() && loc.length > 2 && !nonLocs.contains(loc.lowercase(Locale.ROOT))) {
                     preferences.userLocation = loc
-                    repository.deleteMemoriesByKeyword("location")
+                    repository.deleteMemoryByKey("location")
                     repository.saveMemory(
                         rawText = "User lives in $loc",
                         category = MemoryEntity.CATEGORY_PERSONAL,
@@ -712,6 +719,7 @@ class MemoryManager(
                 val name = nameMatch.groupValues[1].trim()
                 if (name.isNotBlank() && name.length > 1 && !listOf("jarvis", "sara", "friday", "venom", "sir", "boss", "user", "nothing", "what", "who", "back", "later").contains(name.lowercase(Locale.ROOT))) {
                     preferences.userName = name
+                    repository.deleteMemoryByKey("user_name")
                     repository.saveMemory(
                         rawText = "User's name is $name",
                         category = MemoryEntity.CATEGORY_PERSONAL,
@@ -727,7 +735,7 @@ class MemoryManager(
                 ?: Regex("(?i).*\\bmain\\s+subah\\s+([0-9:apmAPM\\s]+?)(?:\\s+baje)?\\s+uthta\\s+hoon.*").find(clean)
             if (wakeUpMatch != null) {
                 val time = wakeUpMatch.groupValues[1].trim()
-                repository.deleteMemoriesByKeyword("wake up")
+                repository.deleteMemoryByKey("routine_wake_up")
                 repository.saveMemory(
                     rawText = "User wakes up at $time",
                     category = MemoryEntity.CATEGORY_ROUTINES,
@@ -741,7 +749,7 @@ class MemoryManager(
                 ?: Regex("(?i).*\\bmain\\s+raat\\s+ko\\s+([0-9:apmAPM\\s]+?)(?:\\s+baje)?\\s+sota\\s+hoon.*").find(clean)
             if (sleepMatch != null) {
                 val time = sleepMatch.groupValues[1].trim()
-                repository.deleteMemoriesByKeyword("sleeps at")
+                repository.deleteMemoryByKey("routine_sleep")
                 repository.saveMemory(
                     rawText = "User sleeps at $time",
                     category = MemoryEntity.CATEGORY_ROUTINES,
@@ -755,7 +763,7 @@ class MemoryManager(
                 ?: Regex("(?i).*\\bmain\\s+gym\\s+([0-9:apmAPM\\s]+?)(?:\\s+baje)?\\s+jata\\s+hoon.*").find(clean)
             if (gymMatch != null) {
                 val time = gymMatch.groupValues[1].trim()
-                repository.deleteMemoriesByKeyword("routine_gym")
+                repository.deleteMemoryByKey("routine_gym")
                 repository.saveMemory(
                     rawText = "User goes to gym at $time",
                     category = MemoryEntity.CATEGORY_ROUTINES,
@@ -768,7 +776,7 @@ class MemoryManager(
             val workMatch = Regex("(?i).*\\b(?:i\\s+go\\s+to\\s+(?:office|work)\\s+at|(?:office|work)\\s+time\\s+is|work\\s+starts\\s+at)\\s+([0-9:apmAPM\\s]+?)(?:\\s+(?:daily|everyday|am))?[.,!]?$").find(clean)
             if (workMatch != null) {
                 val time = workMatch.groupValues[1].trim()
-                repository.deleteMemoriesByKeyword("routine_work")
+                repository.deleteMemoryByKey("routine_work")
                 repository.saveMemory(
                     rawText = "User goes to work/office at $time",
                     category = MemoryEntity.CATEGORY_ROUTINES,
@@ -783,7 +791,7 @@ class MemoryManager(
                 val routineText = generalRoutineMatch.groupValues[1].trim()
                 if (routineText.isNotBlank() && routineText.length > 5) {
                     preferences.dailyRoutine = routineText
-                    repository.deleteMemoriesByKeyword("Daily Routine:")
+                    repository.deleteMemoryByKey("routine_daily")
                     repository.saveMemory(
                         rawText = "Daily Routine: $routineText",
                         category = MemoryEntity.CATEGORY_ROUTINES,
@@ -802,7 +810,7 @@ class MemoryManager(
                     .replace(Regex("(?i)\\s+(song|gana|track)$"), "").trim()
                 if (song.isNotBlank() && song.length > 2 && !listOf("it", "this", "that", "something").contains(song.lowercase(Locale.ROOT))) {
                     preferences.favoriteSong = song
-                    repository.deleteMemoriesByKeyword("favorite_song")
+                    repository.deleteMemoryByKey("favorite_song")
                     repository.saveMemory(
                         rawText = "User's favorite song is $song",
                         category = MemoryEntity.CATEGORY_PREFERENCES,
@@ -820,7 +828,7 @@ class MemoryManager(
                 val app = rawApp.replace(Regex("(?i)\\s+(for\\s+.*|to\\s+.*|app)$"), "").trim()
                 if (app.isNotBlank() && app.length > 2 && !listOf("it", "this", "that").contains(app.lowercase(Locale.ROOT))) {
                     preferences.favoriteApp = app
-                    repository.deleteMemoriesByKeyword("favorite_app")
+                    repository.deleteMemoryByKey("favorite_app")
                     repository.saveMemory(
                         rawText = "User's favorite app is $app",
                         category = MemoryEntity.CATEGORY_PREFERENCES,

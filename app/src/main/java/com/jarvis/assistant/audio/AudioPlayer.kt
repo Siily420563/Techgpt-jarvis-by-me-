@@ -97,7 +97,7 @@ class AudioPlayer(
     private fun recreateAudioTrack() {
         try {
             audioTrack?.let {
-                if (it.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                if (it.state == AudioTrack.STATE_INITIALIZED && it.playState == AudioTrack.PLAYSTATE_PLAYING) {
                     it.pause()
                     it.flush()
                     it.stop()
@@ -230,7 +230,7 @@ class AudioPlayer(
                             framesWrittenInTurn = 0L
                             try {
                                 audioTrack?.let {
-                                    if (it.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                                    if (it.state == AudioTrack.STATE_INITIALIZED && it.playState == AudioTrack.PLAYSTATE_PLAYING) {
                                         it.stop()
                                     }
                                 }
@@ -317,7 +317,7 @@ class AudioPlayer(
 
         try {
             audioTrack?.let {
-                if (it.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                if (it.state == AudioTrack.STATE_INITIALIZED && it.playState == AudioTrack.PLAYSTATE_PLAYING) {
                     it.stop()
                 }
                 it.release()

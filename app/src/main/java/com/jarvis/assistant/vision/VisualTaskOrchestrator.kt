@@ -65,8 +65,11 @@ class VisualTaskOrchestrator(
     }
 
     private val screenCaptureManager = ScreenCaptureManager.getInstance()
+    @Volatile
     private var consecutiveScrollCount = 0
+    @Volatile
     private var lastScreenSignature = ""
+    @Volatile
     private var duplicateSignatureCount = 0
 
     private fun resetScrollCount() {
@@ -217,7 +220,10 @@ class VisualTaskOrchestrator(
                                         (it.isSwitchOrToggle() && targetAfterScroll.primaryLabel.isNotBlank() &&
                                             it.primaryLabel.equals(targetAfterScroll.primaryLabel, ignoreCase = true))
                                 }
-                                if (updated != null && updated.isChecked == initialScrollChecked) {
+                                val fingerprintAfterScrollTap = groundingEngine.buildScreenFingerprint(rootPostScroll, elementsPostScroll)
+                                if ((updated != null && updated.isChecked == initialScrollChecked) ||
+                                    (updated == null && fingerprintBeforeScrollTap == fingerprintAfterScrollTap)
+                                ) {
                                     return@withContext TaskActionResult(
                                         success = false,
                                         message = "Tapped '${targetAfterScroll.primaryLabel}', but its toggle state stayed ${if (initialScrollChecked) "ON" else "OFF"} (no-op). Ask the user how to proceed.",
@@ -304,11 +310,14 @@ class VisualTaskOrchestrator(
                         it.primaryLabel.equals(target.primaryLabel, ignoreCase = true))
             }
             val nowChecked = updatedTarget?.isChecked
+            val fingerprintAfter = groundingEngine.buildScreenFingerprint(rootAfter, elementsAfter)
             Log.i(TAG, "Toggle check: was=$initialCheckedState, now=$nowChecked")
-            if (nowChecked != null && nowChecked == initialCheckedState) {
+            if ((nowChecked != null && nowChecked == initialCheckedState) ||
+                (nowChecked == null && fingerprintAfter == fingerprintBefore)
+            ) {
                 return@withContext TaskActionResult(
                     success = false,
-                    message = "Clicked '${target.primaryLabel}', but its toggle state did not change (still ${if (nowChecked) "ON" else "OFF"}). Stop and ask the user how to proceed.",
+                    message = "Clicked '${target.primaryLabel}', but its toggle state did not change (still ${if (initialCheckedState) "ON" else "OFF"}). Stop and ask the user how to proceed.",
                     currentStateSummary = summary,
                     isNoOp = true
                 )
@@ -631,14 +640,6 @@ class VisualTaskOrchestrator(
         return lower.contains("switch") || lower.contains("toggle") ||
                 lower.contains("enable") || lower.contains("disable") ||
                 lower.contains("turn on") || lower.contains("turn off")
-    }
-
-    private fun isSensitiveTarget(target: String, desc: String?): Boolean {
-        val combined = "$target ${desc ?: ""}".lowercase(Locale.ROOT)
-        return combined.contains("pay") || combined.contains("payment") ||
-                combined.contains("delete all") || combined.contains("factory reset") ||
-                combined.contains("format") || combined.contains("purchase") ||
-                combined.contains("transfer money") || combined.contains("send money")
     }
 
     private fun isClearSearchButton(target: String, desc: String?): Boolean {

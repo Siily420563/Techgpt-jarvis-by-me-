@@ -75,7 +75,7 @@ object JarvisSoundEffects {
             } finally {
                 try {
                     track?.let {
-                        if (it.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        if (it.state == AudioTrack.STATE_INITIALIZED && it.playState == AudioTrack.PLAYSTATE_PLAYING) {
                             it.stop()
                         }
                         it.release()
