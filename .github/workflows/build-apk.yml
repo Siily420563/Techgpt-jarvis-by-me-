@@ -13,7 +13,6 @@ jobs:
   build-and-release:
     runs-on: ubuntu-latest
     env:
-      JAVA_TOOL_OPTIONS: -Djava.awt.headless=true
       GRADLE_OPTS: -Djava.awt.headless=true
 
     steps:
@@ -27,24 +26,27 @@ jobs:
           java-version: '17'
 
       - name: Verify Java environment
+        id: verify_java
         run: |
           echo "=== Java Environment Verification ==="
-          java -version
+          "$JAVA_HOME/bin/java" -version 2>&1 || java -version 2>&1
           echo "JAVA_HOME: $JAVA_HOME"
           if [ -z "$JAVA_HOME" ]; then
             echo "Error: JAVA_HOME is not set." >&2
             exit 1
           fi
 
-          JAVA_VERSION_OUTPUT=$(java -version 2>&1)
-          JAVA_MAJOR=$(echo "$JAVA_VERSION_OUTPUT" | head -n 1 | awk -F '"' '{print $2}' | cut -d'.' -f1)
+          JAVA_VERSION_OUTPUT=$("$JAVA_HOME/bin/java" -version 2>&1 || java -version 2>&1)
+          JAVA_VERSION_STRING=$(echo "$JAVA_VERSION_OUTPUT" | awk -F '"' '/version "/ {print $2; exit}')
+          JAVA_MAJOR=$(echo "$JAVA_VERSION_STRING" | awk -F '.' '{ if ($1 == "1") print $2; else print $1 }' | sed 's/[^0-9].*//')
 
           if [ -z "$JAVA_MAJOR" ]; then
-            echo "Error: Unable to detect active Java major version." >&2
+            echo "Error: Unable to detect active Java major version from output:" >&2
+            echo "$JAVA_VERSION_OUTPUT" >&2
             exit 1
           fi
 
-          echo "Detected Java major version: $JAVA_MAJOR"
+          echo "Detected Java major version: $JAVA_MAJOR ($JAVA_VERSION_STRING)"
 
           if [ "$JAVA_MAJOR" -lt 17 ]; then
             echo "Error: Active Java version ($JAVA_MAJOR) is lower than required version 17." >&2
@@ -53,6 +55,7 @@ jobs:
           echo "Java 17 or newer confirmed successfully."
 
       - name: Set up Gradle 9.3.1
+        id: setup_gradle
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.3.1'
@@ -90,10 +93,14 @@ jobs:
           fi
 
       - name: Build debug APK
+        id: build_apk
+        env:
+          JAVA_TOOL_OPTIONS: -Djava.awt.headless=true
         run: |
           gradle :app:assembleDebug --stacktrace --no-daemon
 
       - name: Verify debug APK
+        id: verify_apk
         run: |
           echo "=== Debug APK Verification ==="
           EXPECTED_APK="app/build/outputs/apk/debug/app-debug.apk"
@@ -223,10 +230,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "=== Release & Artifact Status Report ==="
+          VERIFY_JAVA_OUTCOME="${{ steps.verify_java.outcome }}"
+          SETUP_GRADLE_OUTCOME="${{ steps.setup_gradle.outcome }}"
+          BUILD_OUTCOME="${{ steps.build_apk.outcome }}"
+          VERIFY_APK_OUTCOME="${{ steps.verify_apk.outcome }}"
+          PREPARE_OUTCOME="${{ steps.prepare_asset.outcome }}"
           RELEASE_OUTCOME="${{ steps.create_release.outcome }}"
           ARTIFACT_OUTCOME="${{ steps.upload_artifact.outcome }}"
           RELEASE_TAG="debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}"
           ASSET_NAME="${{ steps.prepare_asset.outputs.asset_name }}"
+
+          if [ "$PREPARE_OUTCOME" != "success" ]; then
+            echo "Workflow stopped before APK publishing."
+            echo "Step outcomes -> verify_java: $VERIFY_JAVA_OUTCOME, setup_gradle: $SETUP_GRADLE_OUTCOME, build_apk: $BUILD_OUTCOME, verify_apk: $VERIFY_APK_OUTCOME, prepare_asset: $PREPARE_OUTCOME"
+            {
+              echo "## Debug APK Build Failed Before Packaging"
+              echo ""
+              echo "- **Verify Java:** \`$VERIFY_JAVA_OUTCOME\`"
+              echo "- **Setup Gradle:** \`$SETUP_GRADLE_OUTCOME\`"
+              echo "- **Build Debug APK:** \`$BUILD_OUTCOME\`"
+              echo "- **Verify APK:** \`$VERIFY_APK_OUTCOME\`"
+              echo "- **Prepare Asset:** \`$PREPARE_OUTCOME\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
 
           if [ "$RELEASE_OUTCOME" = "success" ]; then
             echo "GitHub Release publishing succeeded."
