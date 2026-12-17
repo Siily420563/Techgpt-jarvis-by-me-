@@ -2037,6 +2037,63 @@ class JarvisAccessibilityService : AccessibilityService() {
         return false
     }
 
+    suspend fun performSmartScrollVerified(
+        direction: String,
+        distance: String = "small",
+        timeoutMs: Long = 1400L
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val dm = resources.displayMetrics
+        val width = dm.widthPixels.toFloat()
+        val height = dm.heightPixels.toFloat()
+
+        val deltaY = when (distance.lowercase()) {
+            "small" -> height * 0.18f
+            "large" -> height * 0.45f
+            else -> height * 0.28f
+        }
+        val durationMs = when (distance.lowercase()) {
+            "small" -> 580L
+            "large" -> 380L
+            else -> 500L
+        }
+
+        val (startX, startY, endX, endY) = when (direction.lowercase()) {
+            "down" -> listOf(width * 0.5f, height * 0.58f, width * 0.5f, height * 0.58f - deltaY)
+            "up" -> listOf(width * 0.5f, height * 0.42f, width * 0.5f, height * 0.42f + deltaY)
+            "left" -> listOf(width * 0.75f, height * 0.5f, width * 0.25f, height * 0.5f)
+            "right" -> listOf(width * 0.25f, height * 0.5f, width * 0.75f, height * 0.5f)
+            else -> listOf(width * 0.5f, height * 0.58f, width * 0.5f, height * 0.58f - deltaY)
+        }
+
+        return withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                try {
+                    val path = Path().apply {
+                        moveTo(startX, startY)
+                        lineTo(endX, endY)
+                    }
+                    val gesture = GestureDescription.Builder()
+                        .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
+                        .build()
+                    val cb = object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(true)
+                        }
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(false)
+                        }
+                    }
+                    val ok = dispatchGesture(gesture, cb, handler)
+                    if (!ok && cont.isActive) cont.resume(false)
+                } catch (e: Exception) {
+                    Log.w(TAG, "performSmartScrollVerified error: ${e.message}")
+                    if (cont.isActive) cont.resume(false)
+                }
+            }
+        } ?: false
+    }
+
     fun smartTypeText(
         textToType: String,
         targetRect: Rect? = null,

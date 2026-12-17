@@ -233,6 +233,25 @@ class ScreenCaptureManager private constructor() {
         }
     }
 
+    /**
+     * Computes a compact perceptual luma signature of the latest captured screen frame
+     * for visual delta verification alongside Accessibility tree fingerprinting.
+     */
+    fun computeCurrentFrameHash(): Long? {
+        synchronized(bitmapLock) {
+            val bmp = latestBitmap ?: return null
+            if (bmp.isRecycled) return null
+            val grid = computeLumaGrid(bmp)
+            var hash = 1469598103934665603L
+            for (v in grid) {
+                // Quantize by 8 to ignore minor 1-2px JPEG shimmer or cursor blink
+                val q = (v / 8).toLong()
+                hash = (hash xor q) * 1099511628211L
+            }
+            return hash
+        }
+    }
+
     private fun compressBitmapToJpeg(bitmap: Bitmap, quality: Int): ByteArray {
         val stream = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)

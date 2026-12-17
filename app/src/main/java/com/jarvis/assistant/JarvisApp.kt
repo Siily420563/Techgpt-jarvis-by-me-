@@ -37,6 +37,12 @@ class JarvisApp : Application() {
     lateinit var memoryManager: MemoryManager
         private set
 
+    lateinit var sessionBridgeManager: com.jarvis.assistant.data.memory.SessionBridgeManager
+        private set
+
+    lateinit var backgroundMemoryObserver: com.jarvis.assistant.data.memory.BackgroundMemoryObserver
+        private set
+
     lateinit var scheduleRepository: com.jarvis.assistant.data.schedule.ScheduleRepository
         private set
 
@@ -99,13 +105,24 @@ class JarvisApp : Application() {
         notificationManager = com.jarvis.assistant.automation.notification.JarvisNotificationManager.getInstance(this)
         taskLearningManager = com.jarvis.assistant.automation.learning.TaskLearningManager.getInstance(this)
 
+        sessionBridgeManager = com.jarvis.assistant.data.memory.SessionBridgeManager(
+            repository = memoryRepository,
+            taskContextStack = taskContextStack
+        )
         memoryManager = MemoryManager(
             repository = memoryRepository,
             preferences = preferences,
             chatRepository = chatRepository,
             scope = appScope,
             scheduleManager = scheduleManager,
-            notificationManager = notificationManager
+            notificationManager = notificationManager,
+            sessionBridgeManager = sessionBridgeManager
+        )
+        backgroundMemoryObserver = com.jarvis.assistant.data.memory.BackgroundMemoryObserver(
+            repository = memoryRepository,
+            memoryManager = memoryManager,
+            scope = appScope,
+            isAutoLearningEnabled = { preferences.isAutoMemoryLearningEnabled }
         )
 
         // Automation Systems

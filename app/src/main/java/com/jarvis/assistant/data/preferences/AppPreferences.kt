@@ -103,6 +103,7 @@ class AppPreferences(context: Context) {
         private const val KEY_QUIET_HOURS_ENABLED = "key_quiet_hours_enabled"
         private const val KEY_QUIET_HOURS_START = "key_quiet_hours_start"
         private const val KEY_QUIET_HOURS_END = "key_quiet_hours_end"
+        private const val KEY_AUTO_MEMORY_LEARNING = "key_auto_memory_learning"
     }
 
     var themeMode: String
@@ -348,6 +349,10 @@ class AppPreferences(context: Context) {
     var quietHoursEndHour: Int
         get() = prefs.getInt(KEY_QUIET_HOURS_END, 7).coerceIn(0, 23)
         set(value) = prefs.edit().putInt(KEY_QUIET_HOURS_END, value.coerceIn(0, 23)).apply()
+
+    var isAutoMemoryLearningEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_MEMORY_LEARNING, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_MEMORY_LEARNING, value).apply()
 
     fun isInQuietHours(currentHour24: Int): Boolean {
         if (!isQuietHoursEnabled) return false

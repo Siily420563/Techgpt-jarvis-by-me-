@@ -18,6 +18,14 @@ class MemoryConflictResolver(
 ) {
     companion object {
         private const val TAG = "MemoryConflictResolver"
+
+        private fun logD(msg: String) {
+            try { Log.d(TAG, msg) } catch (_: RuntimeException) {}
+        }
+
+        private fun logI(msg: String) {
+            try { Log.i(TAG, msg) } catch (_: RuntimeException) {}
+        }
     }
 
     enum class ResolutionAction {
@@ -62,11 +70,11 @@ class MemoryConflictResolver(
 
         val calculatedKey = generateKeyForTopic(topic, cleanFact)
 
-        Log.d(TAG, "Resolving fact: '$cleanFact' | Topic: $topic | Key: $calculatedKey | Category: $category | Temporal: $temporalType")
+        logD("Resolving fact: '$cleanFact' | Topic: $topic | Key: $calculatedKey | Category: $category | Temporal: $temporalType")
 
-        // 1. DUPLICATE CHECK: Exact or strong semantic match
+        // 1. DUPLICATE CHECK: Exact or strong semantic match (ignoring SessionBridge snapshots)
         val existingCategoryMemories = repository.getMemoriesByCategory(category)
-        val existingWithKey = repository.getMemoriesByKey(calculatedKey)
+            .filter { it.category != MemoryEntity.CATEGORY_SESSION_BRIDGE && !it.isExpired() }
 
         val exactMatch = existingCategoryMemories.firstOrNull { existing ->
             existing.rawText.equals(cleanFact, ignoreCase = true) ||
@@ -81,7 +89,7 @@ class MemoryConflictResolver(
                 resolvedTime = resolvedTime ?: exactMatch.resolvedTime
             )
             repository.updateMemory(updated)
-            Log.i(TAG, "Duplicate detected. Updated timestamp for memory id=${exactMatch.id}: '$cleanFact'")
+            logI("Duplicate detected. Updated timestamp for memory id=${exactMatch.id}: '$cleanFact'")
             return ResolutionResult(
                 action = ResolutionAction.DUPLICATE_TOUCHED,
                 savedEntity = updated,
@@ -113,10 +121,13 @@ class MemoryConflictResolver(
         var supersededCount = 0
         if (conflictingIds.isNotEmpty()) {
             supersededCount = repository.deleteMemoriesByIds(conflictingIds)
-            Log.i(TAG, "Superseded $supersededCount contradictory memories for topic '$topic' (IDs: $conflictingIds)")
+            logI("Superseded $supersededCount contradictory memories for topic '$topic' (IDs: $conflictingIds)")
         }
 
         // 4. Insert the fresh memory
+        val normalized = com.jarvis.assistant.automation.command.HinglishNormalizer.normalizeForMemoryIndex(
+            "$calculatedKey $cleanFact"
+        )
         val newEntity = MemoryEntity(
             category = category,
             key = calculatedKey,
@@ -124,7 +135,8 @@ class MemoryConflictResolver(
             rawText = cleanFact,
             timestamp = System.currentTimeMillis(),
             temporalType = temporalType,
-            resolvedTime = resolvedTime
+            resolvedTime = resolvedTime,
+            normalizedTokens = normalized
         )
 
         val newId = repository.insertEntity(newEntity)
@@ -137,7 +149,7 @@ class MemoryConflictResolver(
             "Recorded new memory: '$cleanFact'"
         }
 
-        Log.i(TAG, "Successfully resolved and saved (id=$newId, action=$action): '$cleanFact'")
+        logI("Successfully resolved and saved (id=$newId, action=$action): '$cleanFact'")
         return ResolutionResult(action, savedEntity, supersededCount, msg)
     }
 

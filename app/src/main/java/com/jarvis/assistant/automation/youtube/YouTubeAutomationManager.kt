@@ -1,12 +1,8 @@
 package com.jarvis.assistant.automation.youtube
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.util.Log
-import com.google.gson.JsonParser
 import com.jarvis.assistant.data.preferences.YouTubePreferences
-import com.jarvis.assistant.util.ActivityLauncherHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -107,97 +103,6 @@ class YouTubeAutomationManager(
         } catch (e: Exception) {
             Log.e(TAG, "Error scraping YouTube: ${e.message}")
             null
-        }
-    }
-
-    private fun searchFirstVideoId(query: String, apiKey: String): String? {
-        return try {
-            val encoded = URLEncoder.encode(query, "UTF-8")
-            val url = "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=1&q=$encoded&key=$apiKey"
-            val request = Request.Builder().url(url).build()
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    Log.w(TAG, "YouTube API call failed: code=${response.code}")
-                    return null
-                }
-                val body = response.body?.string() ?: return null
-                val json = JsonParser.parseString(body).asJsonObject
-                val items = json.getAsJsonArray("items")
-                if (items != null && items.size() > 0) {
-                    val firstItem = items.get(0).asJsonObject
-                    val idObj = firstItem.getAsJsonObject("id")
-                    if (idObj != null && idObj.has("videoId")) {
-                        return idObj.get("videoId").asString
-                    }
-                }
-                null
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Exception searching YouTube: ${e.message}", e)
-            null
-        }
-    }
-
-    private fun launchVideo(videoId: String) {
-        val candidatePackages = listOf(YOUTUBE_PACKAGE, "app.revanced.android.youtube")
-        for (pkg in candidatePackages) {
-            try {
-                val watchIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$videoId")).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    setPackage(pkg)
-                }
-                if (ActivityLauncherHelper.startActivitySafely(context, watchIntent)) {
-                    return
-                }
-            } catch (_: Exception) {
-                try {
-                    val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$videoId")).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                        setPackage(pkg)
-                    }
-                    if (ActivityLauncherHelper.startActivitySafely(context, appIntent)) {
-                        return
-                    }
-                } catch (_: Exception) {}
-            }
-        }
-
-        // Browser fallback
-        try {
-            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$videoId")).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            ActivityLauncherHelper.startActivitySafely(context, webIntent)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to launch video fallback: ${e.message}")
-        }
-    }
-
-    private fun launchSearchFallback(query: String) {
-        // Arm accessibility service to click the first search result video
-        com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.triggerYouTubeAutoPlay()
-
-        val candidatePackages = listOf(YOUTUBE_PACKAGE, "app.revanced.android.youtube")
-        val encoded = URLEncoder.encode(query, "UTF-8")
-        for (pkg in candidatePackages) {
-            try {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    setPackage(pkg)
-                }
-                if (ActivityLauncherHelper.startActivitySafely(context, intent)) {
-                    return
-                }
-            } catch (_: Exception) {}
-        }
-
-        try {
-            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            ActivityLauncherHelper.startActivitySafely(context, webIntent)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to launch search fallback: ${e.message}")
         }
     }
 

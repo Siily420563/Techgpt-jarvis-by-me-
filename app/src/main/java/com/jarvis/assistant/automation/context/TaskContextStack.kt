@@ -20,6 +20,10 @@ class TaskContextStack {
         private const val TAG = "TaskContextStack"
         private const val MAX_STACK_DEPTH = 6
         private const val TASK_EXPIRY_MS = 30 * 60 * 1000L // 30 minutes
+
+        private fun logI(msg: String) {
+            try { Log.i(TAG, msg) } catch (_: RuntimeException) {}
+        }
     }
 
     data class TaskFrame(
@@ -56,7 +60,7 @@ class TaskContextStack {
             if (current != null && !isSameTaskDomain(current, toolName, targetAppOrContact)) {
                 // Push previous unfinished task onto paused stack before switching
                 pushToPausedLocked(current)
-                Log.i(TAG, "Auto-paused previous task '${current.goalDescription}' on stack for new task '$goalDescription'")
+                logI("Auto-paused previous task '${current.goalDescription}' on stack for new task '$goalDescription'")
             }
 
             val mergedTarget = targetAppOrContact.ifBlank { current?.targetAppOrContact ?: "" }
@@ -85,7 +89,7 @@ class TaskContextStack {
             val current = activeTask ?: return null
             pushToPausedLocked(current.copy(updatedAtMs = System.currentTimeMillis()))
             activeTask = null
-            Log.i(TAG, "Paused active task '${current.goalDescription}' ($reason). Paused stack size=${pausedStack.size}")
+            logI("Paused active task '${current.goalDescription}' ($reason). Paused stack size=${pausedStack.size}")
             return current
         }
     }
@@ -97,7 +101,7 @@ class TaskContextStack {
     fun completeCurrentTask(summary: String): TaskFrame? {
         synchronized(lock) {
             pruneExpiredLocked()
-            Log.i(TAG, "Completed active task '${activeTask?.goalDescription}': $summary")
+            logI("Completed active task '${activeTask?.goalDescription}': $summary")
             activeTask = null
             return pausedStack.peekFirst()
         }
@@ -112,7 +116,7 @@ class TaskContextStack {
             val next = if (pausedStack.isNotEmpty()) pausedStack.removeFirst() else activeTask
             if (next != null) {
                 activeTask = next.copy(updatedAtMs = System.currentTimeMillis())
-                Log.i(TAG, "Resumed task '${next.goalDescription}' (lastStep='${next.lastStepSummary}')")
+                logI("Resumed task '${next.goalDescription}' (lastStep='${next.lastStepSummary}')")
             }
             return activeTask
         }

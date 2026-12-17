@@ -3,10 +3,14 @@ package com.jarvis.assistant.ui.orb
 import android.annotation.SuppressLint
 import android.graphics.Color
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewAssetLoader
 import com.jarvis.assistant.data.model.ChatTurn
 import com.jarvis.assistant.data.model.ConversationState
 import org.json.JSONArray
@@ -45,15 +49,20 @@ class OrbHelper(
         val settings: WebSettings = webView.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
-        settings.allowFileAccess = true
-        settings.allowContentAccess = true
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
         @Suppress("DEPRECATION")
-        settings.allowFileAccessFromFileURLs = true
+        settings.allowFileAccessFromFileURLs = false
         @Suppress("DEPRECATION")
-        settings.allowUniversalAccessFromFileURLs = true
+        settings.allowUniversalAccessFromFileURLs = false
+        settings.safeBrowsingEnabled = false
         settings.loadWithOverviewMode = true
         settings.useWideViewPort = true
         settings.cacheMode = WebSettings.LOAD_NO_CACHE
+
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(webView.context))
+            .build()
 
         // Add JavaScript Interface for Native-Web Bridge
         webView.addJavascriptInterface(object {
@@ -107,6 +116,22 @@ class OrbHelper(
         }, "JarvisBridge")
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest
+            ): WebResourceResponse? {
+                return assetLoader.shouldInterceptRequest(request.url)
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                isLoaded = false
+                android.util.Log.w("OrbHelper", "WebView render process exited cleanly (crashed=${detail?.didCrash()})")
+                return true
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 isLoaded = true
@@ -143,7 +168,7 @@ class OrbHelper(
             }
         }
 
-        webView.loadUrl("file:///android_asset/hud/index.html")
+        webView.loadUrl("https://appassets.androidplatform.net/assets/hud/index.html")
     }
 
     fun updateState(state: ConversationState, audioLevel: Float = 0f) {

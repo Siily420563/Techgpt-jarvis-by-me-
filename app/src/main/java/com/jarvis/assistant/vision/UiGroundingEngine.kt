@@ -85,6 +85,14 @@ class UiGroundingEngine {
     companion object {
         private const val TAG = "UiGroundingEngine"
 
+        private fun logI(msg: String) {
+            try { Log.i(TAG, msg) } catch (_: RuntimeException) {}
+        }
+
+        private fun logE(msg: String) {
+            try { Log.e(TAG, msg) } catch (_: RuntimeException) {}
+        }
+
         fun buildScreenFingerprintFromParts(
             pkg: String,
             title: String,
@@ -182,7 +190,7 @@ class UiGroundingEngine {
                 traverse(root)
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error traversing accessibility tree: ${e.message}")
+            logE("Error traversing accessibility tree: ${e.message}")
         }
 
         return elements
@@ -248,7 +256,7 @@ class UiGroundingEngine {
                 }
 
                 if (adjacentSwitch != null) {
-                    Log.i(TAG, "Grounded toggle intent: matched adjacent switch ${adjacentSwitch.id} for label '${labelElement.text}'")
+                    logI("Grounded toggle intent: matched adjacent switch ${adjacentSwitch.id} for label '${labelElement.text}'")
                     return GroundingResult.SingleMatch(adjacentSwitch)
                 }
 
@@ -352,7 +360,64 @@ class UiGroundingEngine {
             elements.firstOrNull { it.isImageOrThumbnail }?.let { return GroundingResult.SingleMatch(it) }
         }
 
+        // Case 7: Phonetic Indian/Hinglish fallback for voice ASR spelling drift (e.g., "Samir" vs "Sameer")
+        val phoneticQueryTokens = com.jarvis.assistant.automation.command.HinglishNormalizer
+            .normalizeForMemoryIndex(targetName)
+            .split(Regex("\\s+"))
+            .filter { it.length >= 3 }
+            .map { com.jarvis.assistant.automation.command.HinglishNormalizer.phoneticSignature(it) }
+            .filter { it.length >= 3 }
+        if (phoneticQueryTokens.isNotEmpty()) {
+            val interactive = elements.filter { (it.isClickable || it.isCheckable || it.isEditable) && it.hasTextOrDesc }
+            val phoneticMatches = deduplicateLogicalElements(interactive.filter { el ->
+                val elTokens = el.primaryLabel.lowercase(Locale.ROOT)
+                    .split(Regex("[^a-z0-9]+"))
+                    .filter { it.length >= 3 }
+                    .map { com.jarvis.assistant.automation.command.HinglishNormalizer.phoneticSignature(it) }
+                phoneticQueryTokens.all { qPhon -> elTokens.any { it == qPhon || it.contains(qPhon) } }
+            })
+            if (phoneticMatches.size == 1) return GroundingResult.SingleMatch(phoneticMatches.first())
+            if (phoneticMatches.size > 1) return GroundingResult.MultipleMatches(targetName, phoneticMatches.take(5))
+        }
+
         return GroundingResult.NotFound
+    }
+
+    /**
+     * Detects active spinners, progress bars, or "Loading..." banners so automation loops
+     * can wait patiently before classifying a screen update as a no-op.
+     */
+    fun hasActiveLoadingIndicator(root: AccessibilityNodeInfo?): Boolean {
+        if (root == null) return false
+        var found = false
+        fun walk(node: AccessibilityNodeInfo, depth: Int) {
+            if (found || depth > 14) return
+            val cls = node.className?.toString()?.lowercase(Locale.ROOT) ?: ""
+            if (cls.contains("progressbar") || cls.contains("progress") && node.isVisibleToUser) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                if (rect.width() > 8 && rect.height() > 8) {
+                    found = true
+                    return
+                }
+            }
+            val label = "${node.text ?: ""} ${node.contentDescription ?: ""}".trim().lowercase(Locale.ROOT)
+            if (node.isVisibleToUser && label.length in 5..50 &&
+                (label.contains("loading") || label.contains("please wait") || label.contains("fetching") || label.contains("connecting"))
+            ) {
+                found = true
+                return
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                walk(child, depth + 1)
+                if (found) return
+            }
+        }
+        try {
+            walk(root, 0)
+        } catch (_: Exception) {}
+        return found
     }
 
     /**

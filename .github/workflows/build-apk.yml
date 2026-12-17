@@ -66,14 +66,20 @@ jobs:
           echo "=== Accepting Android SDK Licenses ==="
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses 2>/dev/null || yes | sdkmanager --licenses 2>/dev/null || true
 
-      - name: Create temporary debug keystore
+      - name: Configure consistent APK signing keystore
         run: |
-          echo "=== Temporary Debug Keystore Check ==="
+          echo "=== Consistent APK Signing Keystore Check ==="
           KEYSTORE_PATH="./debug.keystore"
-          if [ -f "$KEYSTORE_PATH" ]; then
-            echo "Keystore already exists at $KEYSTORE_PATH. Generation not required."
+          if [ -n "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" ]; then
+            echo "Decoding signing keystore from DEBUG_KEYSTORE_BASE64 secret..."
+            printf '%s' "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | base64 --decode > "$KEYSTORE_PATH"
+          elif [ -f "./debug.keystore.base64" ]; then
+            echo "Decoding repository debug.keystore.base64 for consistent APK updates..."
+            base64 --decode "./debug.keystore.base64" > "$KEYSTORE_PATH"
+          elif [ -f "$KEYSTORE_PATH" ]; then
+            echo "Keystore already exists at $KEYSTORE_PATH."
           else
-            echo "Generating temporary debug keystore at $KEYSTORE_PATH..."
+            echo "No persistent keystore found; generating temporary debug keystore at $KEYSTORE_PATH..."
             "$JAVA_HOME/bin/keytool" -genkeypair \
               -v \
               -keystore "$KEYSTORE_PATH" \
@@ -84,13 +90,21 @@ jobs:
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000
-
-            if [ ! -f "$KEYSTORE_PATH" ]; then
-              echo "Error: Failed to create temporary debug keystore at $KEYSTORE_PATH." >&2
-              exit 1
-            fi
-            echo "Temporary debug keystore generated successfully."
           fi
+
+          if [ ! -f "$KEYSTORE_PATH" ] || [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "Error: Signing keystore missing or empty at $KEYSTORE_PATH." >&2
+            exit 1
+          fi
+          echo "Signing keystore ready at $KEYSTORE_PATH ($(stat -c%s "$KEYSTORE_PATH") bytes)."
+
+      - name: Bump CI versionCode for in-place APK update
+        run: |
+          BASE_CODE=$(grep -E 'versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+')
+          BASE_CODE=${BASE_CODE:-143}
+          NEW_CODE=$((BASE_CODE + ${{ github.run_number }}))
+          sed -i "s/versionCode = ${BASE_CODE}/versionCode = ${NEW_CODE}/" app/build.gradle.kts
+          echo "Using monotonically increasing versionCode=${NEW_CODE} for overwrite update compatibility."
 
       - name: Build debug APK
         id: build_apk

@@ -50,5 +50,6 @@
     <string name="category_contacts">Contacts</string>
     <string name="category_routines">Routines</string>
     <string name="category_notes">Notes</string>
+    <string name="category_session_bridge">Session Bridges</string>
 </resources>
 

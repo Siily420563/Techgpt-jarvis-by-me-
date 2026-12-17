@@ -206,6 +206,14 @@ class CommandExecutor(
             is JarvisCommand.SendSms -> {
                 phoneManager.sendSms(command.recipient, command.message).second
             }
+            is JarvisCommand.SetScreenVision -> {
+                val ok = com.jarvis.assistant.background.JarvisConversationService.requestAutoScreenVisionSuspending(command.enabled)
+                if (command.enabled) {
+                    if (ok) "Screen Vision is now active." else "Screen capture consent is required to start Screen Vision."
+                } else {
+                    "Screen Vision turned off."
+                }
+            }
         }
     }
 }

@@ -43,12 +43,17 @@ class MemoryRepository(private val memoryDao: MemoryDao) {
         targetKey: String = "",
         preferredValue: String = "",
         followUpAt: Long? = null,
-        isResolved: Boolean = false
+        isResolved: Boolean = false,
+        expiresAt: Long? = null,
+        confidence: Float = 1.0f
     ): Long {
         val calculatedKey = key.ifBlank {
             rawText.take(30).trim()
         }
         val calculatedValue = value.ifBlank { rawText }
+        val normalized = com.jarvis.assistant.automation.command.HinglishNormalizer.normalizeForMemoryIndex(
+            "$calculatedKey $targetKey $preferredValue $rawText"
+        )
 
         val entity = MemoryEntity(
             category = category,
@@ -61,12 +66,22 @@ class MemoryRepository(private val memoryDao: MemoryDao) {
             targetKey = targetKey,
             preferredValue = preferredValue,
             followUpAt = followUpAt,
-            isResolved = isResolved
+            isResolved = isResolved,
+            expiresAt = expiresAt,
+            confidence = confidence,
+            normalizedTokens = normalized
         )
         return memoryDao.insertMemory(entity)
     }
 
-    suspend fun insertEntity(memory: MemoryEntity): Long = memoryDao.insertMemory(memory)
+    suspend fun insertEntity(memory: MemoryEntity): Long {
+        val normalized = memory.normalizedTokens.ifBlank {
+            com.jarvis.assistant.automation.command.HinglishNormalizer.normalizeForMemoryIndex(
+                "${memory.key} ${memory.targetKey} ${memory.preferredValue} ${memory.rawText}"
+            )
+        }
+        return memoryDao.insertMemory(memory.copy(normalizedTokens = normalized))
+    }
 
     suspend fun getMemoriesByCategory(category: String): List<MemoryEntity> =
         memoryDao.getMemoriesByCategory(category)
@@ -77,8 +92,26 @@ class MemoryRepository(private val memoryDao: MemoryDao) {
     suspend fun getMemoriesByTemporalType(temporalType: String): List<MemoryEntity> =
         memoryDao.getMemoriesByTemporalType(temporalType)
 
+    suspend fun getRecentByCategory(category: String, minTimestamp: Long, limit: Int): List<MemoryEntity> =
+        memoryDao.getRecentByCategory(category, minTimestamp, limit)
+
+    suspend fun deleteExpiredMemories(nowMillis: Long = System.currentTimeMillis()): Int =
+        memoryDao.deleteExpiredMemories(nowMillis)
+
+    suspend fun touchMemoryAccess(id: Long, nowMillis: Long = System.currentTimeMillis()) =
+        memoryDao.touchMemoryAccess(id, nowMillis)
+
+    suspend fun deleteByCategory(category: String): Int =
+        memoryDao.deleteByCategory(category)
+
+    suspend fun countByCategory(category: String): Int =
+        memoryDao.countByCategory(category)
+
     suspend fun updateMemory(memory: MemoryEntity) {
-        memoryDao.updateMemory(memory)
+        val normalized = com.jarvis.assistant.automation.command.HinglishNormalizer.normalizeForMemoryIndex(
+            "${memory.key} ${memory.targetKey} ${memory.preferredValue} ${memory.rawText}"
+        )
+        memoryDao.updateMemory(memory.copy(normalizedTokens = normalized))
     }
 
     suspend fun deleteMemoryById(id: Long) {

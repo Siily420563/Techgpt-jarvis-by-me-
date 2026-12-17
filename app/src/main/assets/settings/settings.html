@@ -406,6 +406,79 @@
 
   .desc{font-size:.84rem; line-height:1.55; color:var(--ink-dim); margin-bottom:16px;}
 
+  /* Multi-Agent Status & Inline Memories Tab */
+  .agent-status-card{
+    margin-top:12px; padding:12px 14px; border-radius:14px;
+    border:1px solid var(--line-bright); background:rgba(43,231,255,.05);
+  }
+  .agent-status-top{display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;}
+  .agent-status-badge{display:flex; align-items:center; gap:8px; font-size:.84rem; font-weight:700; color:var(--ink);}
+  .agent-status-pill{
+    font-size:.66rem; font-weight:700; letter-spacing:.06em; padding:3px 9px; border-radius:999px;
+    color:var(--green); border:1px solid rgba(59,230,160,.4); background:rgba(59,230,160,.10);
+  }
+  .agent-worker-chips{display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;}
+  .agent-worker-chip{
+    font-size:.68rem; font-weight:600; padding:3px 8px; border-radius:8px;
+    color:var(--ink-dim); border:1px solid var(--line-bright); background:rgba(255,255,255,.03);
+  }
+
+  .mem-tabs{display:flex; gap:8px; margin-bottom:14px;}
+  .mem-tab-btn{
+    flex:1; padding:9px 10px; border-radius:12px; font-size:.78rem; font-weight:700; cursor:pointer;
+    border:1px solid var(--line-bright); background:rgba(255,255,255,.03); color:var(--ink-dim);
+    text-align:center; transition:all .15s;
+  }
+  .mem-tab-btn.active{
+    color:#ffffff; background:var(--cyan); border-color:transparent; box-shadow:0 4px 14px var(--cyan-dim);
+  }
+  .mem-chip-row{display:flex; gap:6px; overflow-x:auto; padding:4px 0 10px; scrollbar-width:none;}
+  .mem-chip-row::-webkit-scrollbar{display:none;}
+  .mem-filter-chip{
+    white-space:nowrap; font-size:.72rem; font-weight:600; padding:5px 11px; border-radius:999px;
+    border:1px solid var(--line-bright); color:var(--ink-dim); cursor:pointer; background:rgba(255,255,255,.03);
+  }
+  .mem-filter-chip.active{
+    color:var(--cyan); border-color:var(--cyan); background:rgba(43,231,255,.12);
+  }
+  .mem-list-box{max-height:320px; overflow-y:auto; display:flex; flex-direction:column; gap:8px; margin-top:4px;}
+  .mem-card{
+    padding:10px 12px; border-radius:14px; border:1px solid var(--line);
+    background:rgba(255,255,255,.03);
+  }
+  .mem-card-top{display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:5px;}
+  .mem-cat-tag{
+    font-size:.66rem; font-weight:700; letter-spacing:.05em; padding:2px 8px; border-radius:6px;
+    color:var(--cyan); background:rgba(43,231,255,.10); border:1px solid rgba(43,231,255,.25);
+  }
+  .mem-cat-tag.temp{color:var(--amber); background:rgba(255,190,77,.10); border-color:rgba(255,190,77,.3);}
+  .mem-actions{display:flex; gap:6px;}
+  .mem-mini-btn{
+    font-size:.68rem; font-weight:700; padding:4px 9px; border-radius:8px; cursor:pointer;
+    border:1px solid var(--line-bright); background:transparent; color:var(--ink-dim);
+  }
+  .mem-mini-btn.del{color:var(--red); border-color:rgba(255,93,122,.35);}
+  .mem-card-text{font-size:.82rem; color:var(--ink); line-height:1.42; user-select:text; -webkit-user-select:text;}
+  .mem-card-meta{font-size:.68rem; color:var(--ink-faint); margin-top:4px;}
+
+  .modal-backdrop{
+    display:none; position:fixed; inset:0; z-index:990;
+    background:rgba(4,7,10,.72); backdrop-filter:blur(8px);
+    align-items:center; justify-content:center; padding:20px;
+  }
+  .modal-backdrop.open{display:flex;}
+  .modal-card{
+    width:100%; max-width:420px; border-radius:20px; padding:18px;
+    background:var(--panel); border:1px solid var(--line-bright);
+    box-shadow:0 18px 42px rgba(0,0,0,.45);
+  }
+  .modal-card h3{font-size:1rem; font-weight:700; color:var(--ink); margin-bottom:10px;}
+  .modal-textarea{
+    width:100%; min-height:90px; border-radius:12px; padding:10px 12px; font-family:var(--sans);
+    font-size:.88rem; color:var(--ink); background:rgba(4,10,12,.65); border:1px solid var(--line-bright);
+    outline:none; resize:vertical; user-select:text; -webkit-user-select:text;
+  }
+
   /* toast HUD */
   #toast{
     position:fixed; bottom:24px; left:50%; transform:translateX(-50%) translateY(100px);
@@ -479,6 +552,26 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 12v3M8 8v8M12 4v16M16 8v8M20 12v3"/></svg>
         <span id="btnTestConnText">Test Connection &amp; Latency</span>
       </button>
+
+      <div class="agent-status-card" id="multiAgentCard">
+        <div class="agent-status-top">
+          <div class="agent-status-badge">
+            <span class="api-diag-dot ok" id="deepBrainDot"></span>
+            <span id="deepBrainStatusText">Deep Brain &amp; Multi-Agent Core</span>
+          </div>
+          <span class="agent-status-pill" id="multiAgentPill">5 AGENTS READY</span>
+        </div>
+        <div style="font-size:.74rem; color:var(--ink-dim); line-height:1.4;" id="deepBrainModelSummary">
+          Orchestrator + Circuit Breaker online (Hinglish Normalizer + Tier 3 Safety Gate active).
+        </div>
+        <div class="agent-worker-chips">
+          <span class="agent-worker-chip">TaskPlanner</span>
+          <span class="agent-worker-chip">UiController</span>
+          <span class="agent-worker-chip">ToolExecutor</span>
+          <span class="agent-worker-chip">MemoryLibrarian</span>
+          <span class="agent-worker-chip">Synthesizer</span>
+        </div>
+      </div>
     </div>
 
     <!-- API Credentials Card -->
@@ -729,13 +822,58 @@
   <div class="section">
     <div class="section-head">
       <div class="sec-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#2be7ff" stroke-width="2"><path d="M4 19V5a2 2 0 012-2h9l5 5v11a2 2 0 01-2 2H6a2 2 0 01-2-2z"/><path d="M13 3v5h5"/></svg></div>
-      <h2>Memory Core</h2>
+      <h2>Memory Core &amp; Continuity</h2>
     </div>
     <div class="panel">
-      <p class="desc">Short-term conversation buffer + Room Database long-term knowledge (Routines, Preferences, Notes, Facts).</p>
-      <div class="btn-row">
-        <button class="btn btn-danger" onclick="clearMemories()">CLEAR</button>
-        <button class="btn btn-solid" onclick="viewMemories()">VIEW MEMORIES</button>
+      <div class="mem-tabs">
+        <button class="mem-tab-btn active" id="tabMemControls" onclick="switchMemoryTab('controls')">Controls &amp; Bridges</button>
+        <button class="mem-tab-btn" id="tabMemBrowser" onclick="switchMemoryTab('memories')">Saved Memories <span id="memTabBadge"></span></button>
+      </div>
+
+      <div id="memPanelControls">
+        <div class="switch-row" style="margin-bottom:8px;">
+          <div class="switch-label">
+            <span class="switch-title">Auto-Memory Learning</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="switchAutoMemoryLearning" checked>
+            <span class="slider"></span>
+          </label>
+        </div>
+        <p class="desc" style="margin-bottom:12px;">Automatically learns durable personal facts, preferences, and user-taught workflows in the background while filtering routine commands and expiring mood cues after 24 hours.</p>
+
+        <div style="border-top:1px solid var(--line); padding-top:12px; margin-bottom:14px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
+            <span style="font-size:.86rem; font-weight:700; color:var(--ink);">Session Bridges (48h Continuity)</span>
+            <span class="status-line" id="sessionBridgeCountLabel">0 stored</span>
+          </div>
+          <p class="desc" style="margin-bottom:10px;">Snapshots created automatically on standby, shutdown, and before 9-minute Live renewals so context never breaks.</p>
+          <button class="btn btn-danger" style="width:100%;" onclick="clearSessionBridges()">CLEAR SESSION BRIDGES</button>
+        </div>
+
+        <div class="btn-row">
+          <button class="btn btn-danger" onclick="clearMemories()">CLEAR ALL</button>
+          <button class="btn btn-solid" onclick="viewMemories()">OPEN MEMORY CORE</button>
+        </div>
+      </div>
+
+      <div id="memPanelBrowser" style="display:none;">
+        <input class="hud-input" id="memInlineSearch" type="text" placeholder="Search memories (English or Hinglish)..." oninput="onMemSearchInput()">
+        <div class="mem-chip-row" id="memFilterRow">
+          <span class="mem-filter-chip active" data-cat="All" onclick="selectMemCategory('All', this)">All</span>
+          <span class="mem-filter-chip" data-cat="Skills" onclick="selectMemCategory('Skills', this)">Skills</span>
+          <span class="mem-filter-chip" data-cat="Personal" onclick="selectMemCategory('Personal', this)">Personal</span>
+          <span class="mem-filter-chip" data-cat="Preferences" onclick="selectMemCategory('Preferences', this)">Preferences</span>
+          <span class="mem-filter-chip" data-cat="Contacts" onclick="selectMemCategory('Contacts', this)">Contacts</span>
+          <span class="mem-filter-chip" data-cat="Routines" onclick="selectMemCategory('Routines', this)">Routines</span>
+          <span class="mem-filter-chip" data-cat="SessionBridge" onclick="selectMemCategory('SessionBridge', this)">Session Bridges</span>
+        </div>
+        <div class="mem-list-box" id="memInlineList">
+          <div class="status-line">Loading saved memories...</div>
+        </div>
+        <div class="btn-row" style="margin-top:12px;">
+          <button class="btn btn-solid" onclick="viewMemories()">OPEN FULL SCREEN EDITOR</button>
+        </div>
       </div>
     </div>
   </div>
@@ -863,6 +1001,18 @@
 
   <button class="save-bottom-btn" onclick="saveAll()">Save &amp; Apply Configuration</button>
   <footer class="spacer"></footer>
+</div>
+
+<!-- Inline Memory Edit Modal -->
+<div class="modal-backdrop" id="memEditModal">
+  <div class="modal-card">
+    <h3>Edit Saved Memory</h3>
+    <textarea class="modal-textarea" id="memEditTextarea"></textarea>
+    <div class="btn-row" style="margin-top:12px;">
+      <button class="btn" onclick="closeMemEditModal()">CANCEL</button>
+      <button class="btn btn-solid" onclick="saveMemEditModal()">SAVE MEMORY</button>
+    </div>
+  </div>
 </div>
 
 <!-- Floating Toast -->
@@ -1088,6 +1238,17 @@
       diagModels.innerHTML = html;
     }
 
+    const deepSummaryEl = document.getElementById('deepBrainModelSummary');
+    const deepDotEl = document.getElementById('deepBrainDot');
+    if (deepSummaryEl) {
+      if (deepList.length > 0) {
+        if (deepDotEl) deepDotEl.className = 'api-diag-dot ok';
+        deepSummaryEl.textContent = 'Deep Brain reasoning (' + deepList[0] + ') + Orchestrator & 5 Workers active with Tier 3 Safety Gate.';
+      } else {
+        deepSummaryEl.textContent = 'Orchestrator + Circuit Breaker online (Hinglish Normalizer + Tier 3 Safety Gate active).';
+      }
+    }
+
     // Add newly discovered live models into the manual override select
     const sel = document.getElementById('modelSelect');
     if (sel && liveList.length > 0) {
@@ -1240,15 +1401,151 @@
     }
   }
 
+  let currentMemCategory = 'All';
+  let currentMemSearch = '';
+  let editingMemoryId = null;
+
   function clearMemories(){
     if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.clearMemories) {
       window.JarvisSettingsBridge.clearMemories();
     }
   }
 
+  function clearSessionBridges(){
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.clearSessionBridges) {
+      window.JarvisSettingsBridge.clearSessionBridges();
+    }
+  }
+
+  function onSessionBridgesCleared(count, msg){
+    showToast(msg || ('Cleared ' + count + ' Session Bridge(s)'));
+    refreshInlineMemories();
+  }
+
   function viewMemories(){
     if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.viewMemories) {
       window.JarvisSettingsBridge.viewMemories();
+    }
+  }
+
+  function switchMemoryTab(tab){
+    const controlsEl = document.getElementById('memPanelControls');
+    const browserEl = document.getElementById('memPanelBrowser');
+    const tabControlsBtn = document.getElementById('tabMemControls');
+    const tabBrowserBtn = document.getElementById('tabMemBrowser');
+    if (tab === 'memories') {
+      controlsEl.style.display = 'none';
+      browserEl.style.display = 'block';
+      tabControlsBtn.classList.remove('active');
+      tabBrowserBtn.classList.add('active');
+      refreshInlineMemories();
+    } else {
+      controlsEl.style.display = 'block';
+      browserEl.style.display = 'none';
+      tabControlsBtn.classList.add('active');
+      tabBrowserBtn.classList.remove('active');
+    }
+  }
+
+  function selectMemCategory(cat, el){
+    currentMemCategory = cat;
+    document.querySelectorAll('#memFilterRow .mem-filter-chip').forEach(c => c.classList.remove('active'));
+    if (el) el.classList.add('active');
+    refreshInlineMemories();
+  }
+
+  function onMemSearchInput(){
+    currentMemSearch = (document.getElementById('memInlineSearch')?.value || '').trim();
+    refreshInlineMemories();
+  }
+
+  function refreshInlineMemories(){
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.loadSettingsMemories) {
+      window.JarvisSettingsBridge.loadSettingsMemories(currentMemSearch, currentMemCategory);
+    }
+  }
+
+  function escapeHtml(str){
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  let loadedMemoriesById = {};
+
+  window.onSettingsMemoriesLoaded = function(rawPayload){
+    let data = rawPayload;
+    if (typeof rawPayload === 'string') {
+      try { data = JSON.parse(rawPayload); } catch(e) { data = { items: [], bridgeCount: 0, totalCount: 0 }; }
+    }
+    const items = Array.isArray(data.items) ? data.items : [];
+    const bridgeCountEl = document.getElementById('sessionBridgeCountLabel');
+    if (bridgeCountEl) {
+      bridgeCountEl.textContent = (data.bridgeCount || 0) + ' stored';
+    }
+    const badgeEl = document.getElementById('memTabBadge');
+    if (badgeEl) {
+      badgeEl.textContent = '(' + (data.totalCount || 0) + ')';
+    }
+
+    const listEl = document.getElementById('memInlineList');
+    if (!listEl) return;
+    loadedMemoriesById = {};
+    if (items.length === 0) {
+      listEl.innerHTML = '<div class="status-line" style="padding:12px 4px;">No matching memories found.</div>';
+      return;
+    }
+
+    listEl.innerHTML = items.map(m => {
+      loadedMemoriesById[m.id] = m.rawText || '';
+      const catBadge = m.isTemp
+        ? '<span class="mem-cat-tag temp">TEMP MOOD (24H)</span>'
+        : '<span class="mem-cat-tag">' + escapeHtml(m.category) + '</span>';
+      return '<div class="mem-card">' +
+        '<div class="mem-card-top">' +
+          catBadge +
+          '<div class="mem-actions">' +
+            '<button class="mem-mini-btn" onclick="openMemEditModal(' + Number(m.id) + ')">Edit</button>' +
+            '<button class="mem-mini-btn del" onclick="deleteSettingsMemory(' + Number(m.id) + ')">Delete</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="mem-card-text">' + escapeHtml(m.rawText) + '</div>' +
+        '<div class="mem-card-meta">' + escapeHtml(m.date) + (m.resolvedTime ? (' • ' + escapeHtml(m.resolvedTime)) : '') + '</div>' +
+      '</div>';
+    }).join('');
+  };
+
+  function openMemEditModal(id){
+    editingMemoryId = id;
+    const area = document.getElementById('memEditTextarea');
+    if (area) {
+      area.value = loadedMemoriesById[id] || '';
+    }
+    document.getElementById('memEditModal')?.classList.add('open');
+  }
+
+  function closeMemEditModal(){
+    editingMemoryId = null;
+    document.getElementById('memEditModal')?.classList.remove('open');
+  }
+
+  function saveMemEditModal(){
+    const newText = (document.getElementById('memEditTextarea')?.value || '').trim();
+    if (!newText || editingMemoryId === null) {
+      showToast('Memory text cannot be empty');
+      return;
+    }
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.editMemoryFromSettings) {
+      window.JarvisSettingsBridge.editMemoryFromSettings(editingMemoryId, newText);
+    }
+    closeMemEditModal();
+  }
+
+  function deleteSettingsMemory(id){
+    if (window.JarvisSettingsBridge && window.JarvisSettingsBridge.deleteMemoryFromSettings) {
+      window.JarvisSettingsBridge.deleteMemoryFromSettings(id);
     }
   }
 
@@ -1394,6 +1691,14 @@
     if (data.quietHoursEnabled !== undefined) {
       document.getElementById('switchQuietHours').checked = !!data.quietHoursEnabled;
     }
+    if (data.autoMemoryLearningEnabled !== undefined) {
+      const autoMemEl = document.getElementById('switchAutoMemoryLearning');
+      if (autoMemEl) autoMemEl.checked = !!data.autoMemoryLearningEnabled;
+    }
+    if (data.multiAgentStatus) {
+      const pillEl = document.getElementById('multiAgentPill');
+      if (pillEl) pillEl.textContent = data.multiAgentStatus;
+    }
     if (data.youtubeEnabled !== undefined) {
       document.getElementById('switchYouTube').checked = !!data.youtubeEnabled;
     }
@@ -1404,6 +1709,7 @@
     if (data.permissions) {
       updatePermissions(data.permissions);
     }
+    refreshInlineMemories();
   }
 
   function saveAll(){
@@ -1422,6 +1728,7 @@
       proactiveFollowUpEnabled: document.getElementById('switchProactiveFollowUp').checked,
       proactiveScreenVisionEnabled: document.getElementById('switchProactiveScreenVision').checked,
       quietHoursEnabled: document.getElementById('switchQuietHours').checked,
+      autoMemoryLearningEnabled: document.getElementById('switchAutoMemoryLearning') ? document.getElementById('switchAutoMemoryLearning').checked : true,
       youtubeEnabled: document.getElementById('switchYouTube').checked,
       youtubeApiKey: document.getElementById('ytApiKeyInput').value.trim()
     };

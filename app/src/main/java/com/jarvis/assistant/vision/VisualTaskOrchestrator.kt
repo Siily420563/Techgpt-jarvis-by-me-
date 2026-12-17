@@ -1,6 +1,5 @@
 package com.jarvis.assistant.vision
 
-import android.graphics.Rect
 import android.util.Log
 import com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService
 import com.jarvis.assistant.background.JarvisConversationService
@@ -45,14 +44,18 @@ data class TaskActionResult(
 
 /**
  * Visual Task Orchestrator.
- * Connects Gemini Live's visual tool calls to the Dual-Anchor Grounding Engine
- * and executes precise, closed-loop verified actions on the Android OS.
+ * Connects Gemini Live & Worker agents to the Dual-Anchor Grounding Engine
+ * with loading-state patience, dual-signal (Accessibility + Screen Vision frame hash)
+ * closed-loop verification, and strict Safety Gate enforcement.
  */
 class VisualTaskOrchestrator(
     private val groundingEngine: UiGroundingEngine = UiGroundingEngine()
 ) {
     companion object {
         private const val TAG = "VisualTaskOrchestrator"
+        private const val INITIAL_SETTLE_DELAY_MS = 400L
+        private const val LOADING_POLL_STEP_MS = 400L
+        private const val MAX_LOADING_PATIENCE_MS = 3600L
 
         @Volatile
         private var instance: VisualTaskOrchestrator? = null
@@ -62,13 +65,28 @@ class VisualTaskOrchestrator(
                 instance ?: VisualTaskOrchestrator().also { instance = it }
             }
         }
+
+        private fun logI(msg: String) {
+            try { Log.i(TAG, msg) } catch (_: RuntimeException) {}
+        }
+
+        private fun logW(msg: String) {
+            try { Log.w(TAG, msg) } catch (_: RuntimeException) {}
+        }
+
+        private fun logD(msg: String) {
+            try { Log.d(TAG, msg) } catch (_: RuntimeException) {}
+        }
     }
 
     private val screenCaptureManager = ScreenCaptureManager.getInstance()
+
     @Volatile
     private var consecutiveScrollCount = 0
+
     @Volatile
     private var lastScreenSignature = ""
+
     @Volatile
     private var duplicateSignatureCount = 0
 
@@ -85,8 +103,66 @@ class VisualTaskOrchestrator(
                 JarvisConversationService.sendImmediateVideoFrame(snapshot)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed dispatching immediate frame: ${e.message}")
+            logW("Failed dispatching immediate frame: ${e.message}")
         }
+    }
+
+    /**
+     * Waits for post-action transition + any visible loading spinner (up to 3.6s),
+     * then checks BOTH Accessibility tree fingerprint and live Screen Vision frame hash.
+     */
+    private suspend fun awaitStabilizedState(
+        service: JarvisAccessibilityService,
+        fingerprintBefore: String,
+        frameHashBefore: Long?
+    ): StabilizedUiState {
+        delay(INITIAL_SETTLE_DELAY_MS)
+        var waitedMs = INITIAL_SETTLE_DELAY_MS
+
+        var rootAfter = service.getActiveRootNode()
+        var elementsAfter = groundingEngine.scanScreen(rootAfter)
+        var fingerprintAfter = groundingEngine.buildScreenFingerprint(rootAfter, elementsAfter)
+        var frameHashAfter = screenCaptureManager.computeCurrentFrameHash()
+
+        while (waitedMs < MAX_LOADING_PATIENCE_MS) {
+            val stillLoading = groundingEngine.hasActiveLoadingIndicator(rootAfter)
+            val treeUnchanged = fingerprintAfter == fingerprintBefore
+            val frameUnchanged = frameHashBefore == null || frameHashAfter == null || frameHashBefore == frameHashAfter
+            if (!stillLoading && (!treeUnchanged || !frameUnchanged)) {
+                break
+            }
+            if (!stillLoading && waitedMs >= 800L) {
+                break
+            }
+            delay(LOADING_POLL_STEP_MS)
+            waitedMs += LOADING_POLL_STEP_MS
+            rootAfter = service.getActiveRootNode()
+            elementsAfter = groundingEngine.scanScreen(rootAfter)
+            fingerprintAfter = groundingEngine.buildScreenFingerprint(rootAfter, elementsAfter)
+            frameHashAfter = screenCaptureManager.computeCurrentFrameHash()
+        }
+
+        dispatchImmediateScreenFrame()
+        val treeChanged = fingerprintAfter != fingerprintBefore
+        val visualFrameChanged = frameHashBefore != null && frameHashAfter != null && frameHashBefore != frameHashAfter
+        return StabilizedUiState(
+            root = rootAfter,
+            elements = elementsAfter,
+            summary = groundingEngine.formatElementsSummary(elementsAfter, rootAfter),
+            fingerprintChanged = treeChanged,
+            visualFrameChanged = visualFrameChanged
+        )
+    }
+
+    private data class StabilizedUiState(
+        val root: android.view.accessibility.AccessibilityNodeInfo?,
+        val elements: List<UiElementInfo>,
+        val summary: String,
+        val fingerprintChanged: Boolean,
+        val visualFrameChanged: Boolean
+    ) {
+        val anyDeltaDetected: Boolean
+            get() = fingerprintChanged || visualFrameChanged
     }
 
     /**
@@ -109,7 +185,6 @@ class VisualTaskOrchestrator(
             )
         }
 
-        // 3-Tier Execution Safety Gate check (allows confirmed targets, gates unconfirmed financial/destructive actions)
         val (allowedBySafetyGate, safetyWarning) = com.jarvis.assistant.automation.safety.ExecutionSafetyGate.evaluateUiClickSafety(
             targetName = targetName,
             description = description ?: ""
@@ -121,7 +196,7 @@ class VisualTaskOrchestrator(
                 requiresUserConfirmation = true
             )
         }
-        // Anti-Clear-Search Guard: prevent AI from reflexively clicking "Clear search" in the middle of a search task
+
         if (isClearSearchButton(targetName, description)) {
             return@withContext TaskActionResult(
                 success = false,
@@ -154,14 +229,14 @@ class VisualTaskOrchestrator(
                 )
             }
             is UiGroundingEngine.GroundingResult.NotFound -> {
-                // Single controlled auto-scroll down if target is slightly offscreen
-                Log.d(TAG, "Target '$targetName' not visible on current screen. Trying single auto-scroll down...")
-                val scrolled = service.performSmartScroll("down")
+                logD("Target '$targetName' not visible on current screen. Trying single auto-scroll down...")
+                val scrolled = service.performSmartScrollVerified("down")
                 if (scrolled) {
-                    delay(600)
+                    delay(500)
                     val rootAfterScroll = service.getActiveRootNode()
                     val elementsAfterScroll = groundingEngine.scanScreen(rootAfterScroll)
                     val fingerprintBeforeScrollTap = groundingEngine.buildScreenFingerprint(rootAfterScroll, elementsAfterScroll)
+                    val frameHashBeforeScrollTap = screenCaptureManager.computeCurrentFrameHash()
                     when (
                         val afterScrollRes = groundingEngine.findTargetElementDetailed(
                             elements = elementsAfterScroll,
@@ -207,45 +282,41 @@ class VisualTaskOrchestrator(
                                     isNoOp = true
                                 )
                             }
-                            delay(500)
-                            dispatchImmediateScreenFrame()
-                            val rootPostScroll = service.getActiveRootNode()
-                            val elementsPostScroll = groundingEngine.scanScreen(rootPostScroll)
-                            val postScrollSummary = groundingEngine.formatElementsSummary(elementsPostScroll, rootPostScroll)
+                            val stateAfter = awaitStabilizedState(
+                                service = service,
+                                fingerprintBefore = fingerprintBeforeScrollTap,
+                                frameHashBefore = frameHashBeforeScrollTap
+                            )
                             if (targetAfterScroll.isSwitchOrToggle()) {
-                                val updated = elementsPostScroll.firstOrNull {
+                                val updated = stateAfter.elements.firstOrNull {
                                     it.bounds == targetAfterScroll.bounds ||
                                         (targetAfterScroll.viewId.isNotBlank() && it.viewId == targetAfterScroll.viewId &&
                                             it.primaryLabel.equals(targetAfterScroll.primaryLabel, ignoreCase = true)) ||
                                         (it.isSwitchOrToggle() && targetAfterScroll.primaryLabel.isNotBlank() &&
                                             it.primaryLabel.equals(targetAfterScroll.primaryLabel, ignoreCase = true))
                                 }
-                                val fingerprintAfterScrollTap = groundingEngine.buildScreenFingerprint(rootPostScroll, elementsPostScroll)
                                 if ((updated != null && updated.isChecked == initialScrollChecked) ||
-                                    (updated == null && fingerprintBeforeScrollTap == fingerprintAfterScrollTap)
+                                    (updated == null && !stateAfter.anyDeltaDetected)
                                 ) {
                                     return@withContext TaskActionResult(
                                         success = false,
                                         message = "Tapped '${targetAfterScroll.primaryLabel}', but its toggle state stayed ${if (initialScrollChecked) "ON" else "OFF"} (no-op). Ask the user how to proceed.",
-                                        currentStateSummary = postScrollSummary,
+                                        currentStateSummary = stateAfter.summary,
                                         isNoOp = true
                                     )
                                 }
-                            } else {
-                                val fingerprintAfterScrollTap = groundingEngine.buildScreenFingerprint(rootPostScroll, elementsPostScroll)
-                                if (fingerprintBeforeScrollTap == fingerprintAfterScrollTap) {
-                                    return@withContext TaskActionResult(
-                                        success = false,
-                                        message = "Tapped '${targetAfterScroll.primaryLabel}', but nothing on screen changed (no-op). Ask the user for guidance.",
-                                        currentStateSummary = postScrollSummary,
-                                        isNoOp = true
-                                    )
-                                }
+                            } else if (!stateAfter.anyDeltaDetected) {
+                                return@withContext TaskActionResult(
+                                    success = false,
+                                    message = "Tapped '${targetAfterScroll.primaryLabel}', but nothing on screen changed (no-op). Ask the user for guidance.",
+                                    currentStateSummary = stateAfter.summary,
+                                    isNoOp = true
+                                )
                             }
                             return@withContext TaskActionResult(
                                 success = true,
                                 message = "Found '${targetAfterScroll.primaryLabel}' after scroll and verified screen update.",
-                                currentStateSummary = postScrollSummary
+                                currentStateSummary = stateAfter.summary
                             )
                         }
                         is UiGroundingEngine.GroundingResult.NotFound -> Unit
@@ -261,7 +332,6 @@ class VisualTaskOrchestrator(
             }
         }
 
-        // Also re-check safety gate against resolved UI element label in case elementId was passed without text
         if (targetName.isBlank()) {
             val (allowedResolved, safetyResolved) = com.jarvis.assistant.automation.safety.ExecutionSafetyGate.evaluateUiClickSafety(
                 targetName = target.primaryLabel,
@@ -277,7 +347,9 @@ class VisualTaskOrchestrator(
         }
 
         val fingerprintBefore = groundingEngine.buildScreenFingerprint(rootBefore, elementsBefore)
+        val frameHashBefore = screenCaptureManager.computeCurrentFrameHash()
         val initialCheckedState = target.isChecked
+
         val clickOk = if (longPress) {
             service.performLongPressAtRectVerified(target.bounds)
         } else {
@@ -293,16 +365,14 @@ class VisualTaskOrchestrator(
             )
         }
 
-        // Closed-loop verification: wait 450ms for UI animation and verify actual screen/toggle delta
-        delay(450)
-        dispatchImmediateScreenFrame()
-        val rootAfter = service.getActiveRootNode()
-        val elementsAfter = groundingEngine.scanScreen(rootAfter)
-        val summary = groundingEngine.formatElementsSummary(elementsAfter, rootAfter)
+        val stabilized = awaitStabilizedState(
+            service = service,
+            fingerprintBefore = fingerprintBefore,
+            frameHashBefore = frameHashBefore
+        )
 
-        // Verify if toggle state changed
         if (target.isSwitchOrToggle()) {
-            val updatedTarget = elementsAfter.firstOrNull {
+            val updatedTarget = stabilized.elements.firstOrNull {
                 it.bounds == target.bounds ||
                     (target.viewId.isNotBlank() && it.viewId == target.viewId &&
                         it.primaryLabel.equals(target.primaryLabel, ignoreCase = true)) ||
@@ -310,34 +380,30 @@ class VisualTaskOrchestrator(
                         it.primaryLabel.equals(target.primaryLabel, ignoreCase = true))
             }
             val nowChecked = updatedTarget?.isChecked
-            val fingerprintAfter = groundingEngine.buildScreenFingerprint(rootAfter, elementsAfter)
-            Log.i(TAG, "Toggle check: was=$initialCheckedState, now=$nowChecked")
+            logI("Toggle check: was=$initialCheckedState, now=$nowChecked")
             if ((nowChecked != null && nowChecked == initialCheckedState) ||
-                (nowChecked == null && fingerprintAfter == fingerprintBefore)
+                (nowChecked == null && !stabilized.anyDeltaDetected)
             ) {
                 return@withContext TaskActionResult(
                     success = false,
                     message = "Clicked '${target.primaryLabel}', but its toggle state did not change (still ${if (initialCheckedState) "ON" else "OFF"}). Stop and ask the user how to proceed.",
-                    currentStateSummary = summary,
+                    currentStateSummary = stabilized.summary,
                     isNoOp = true
                 )
             }
-        } else {
-            val fingerprintAfter = groundingEngine.buildScreenFingerprint(rootAfter, elementsAfter)
-            if (fingerprintAfter == fingerprintBefore) {
-                return@withContext TaskActionResult(
-                    success = false,
-                    message = "${if (longPress) "Long-pressed" else "Tapped"} '${target.primaryLabel}', but nothing on screen changed (no-op). Describe what is visible and ask the user for guidance.",
-                    currentStateSummary = summary,
-                    isNoOp = true
-                )
-            }
+        } else if (!stabilized.anyDeltaDetected) {
+            return@withContext TaskActionResult(
+                success = false,
+                message = "${if (longPress) "Long-pressed" else "Tapped"} '${target.primaryLabel}', but nothing on screen changed (no-op). Describe what is visible and ask the user for guidance.",
+                currentStateSummary = stabilized.summary,
+                isNoOp = true
+            )
         }
 
         return@withContext TaskActionResult(
             success = true,
             message = "Verified ${if (longPress) "long-press" else "tap"} on '${target.primaryLabel}' updated the screen.",
-            currentStateSummary = summary
+            currentStateSummary = stabilized.summary
         )
     }
 
@@ -383,7 +449,7 @@ class VisualTaskOrchestrator(
                 }
             }
         } else if (focusedNode != null && (focusedNode.isEditable || focusedNode.className?.toString()?.contains("EditText") == true)) {
-            null // smartTypeTextVerified will use the already-focused editable input cleanly
+            null
         } else {
             when (val res = groundingEngine.findEditableInputDetailed(elements, null)) {
                 is UiGroundingEngine.GroundingResult.SingleMatch -> res.element
@@ -419,6 +485,13 @@ class VisualTaskOrchestrator(
             isSearchInput = isSearchInput
         )
         delay(450)
+        if (submit) {
+            var waited = 450L
+            while (waited < 2400L && groundingEngine.hasActiveLoadingIndicator(service.getActiveRootNode())) {
+                delay(400)
+                waited += 400L
+            }
+        }
         dispatchImmediateScreenFrame()
 
         val rootAfter = service.getActiveRootNode()
@@ -439,7 +512,7 @@ class VisualTaskOrchestrator(
     }
 
     /**
-     * Performs a directional scroll with loop guard.
+     * Performs a callback-verified directional scroll with loop guard.
      */
     suspend fun handleScroll(direction: String, distance: String = "small"): TaskActionResult = withContext(Dispatchers.IO) {
         val service = JarvisAccessibilityService.instance
@@ -460,15 +533,13 @@ class VisualTaskOrchestrator(
             )
         }
 
-        val success = service.performSmartScroll(direction, distance)
-        delay(600) // allow scroll momentum to settle
+        val success = service.performSmartScrollVerified(direction, distance)
+        delay(550)
         dispatchImmediateScreenFrame()
 
         val rootAfter = service.getActiveRootNode()
         val elementsAfter = groundingEngine.scanScreen(rootAfter)
 
-        // Only compute signature from dynamic content (elements below fixed header y > 350)
-        // Taking the top 6 elements was matching fixed header tabs (All, Camera, etc.) and prematurely stopping scrolls!
         val dynamicElements = elementsAfter.filter { it.bounds.top > 350 }
         val currentSignature = if (dynamicElements.isNotEmpty()) {
             dynamicElements.takeLast(6).joinToString("|") { "${it.id}:${it.primaryLabel}@${it.bounds.top}" }
@@ -551,8 +622,10 @@ class VisualTaskOrchestrator(
 
         if (waitForContent) {
             var attempts = 0
-            while (attempts < 4 && elements.none { it.text.isNotBlank() || it.contentDescription.isNotBlank() }) {
-                delay(250)
+            while (attempts < 4 && (elements.none { it.text.isNotBlank() || it.contentDescription.isNotBlank() } ||
+                    groundingEngine.hasActiveLoadingIndicator(service.getActiveRootNode()))
+            ) {
+                delay(300)
                 roots = service.getAllActiveWindowRoots()
                 elements = groundingEngine.scanRoots(roots)
                 attempts++
@@ -566,7 +639,7 @@ class VisualTaskOrchestrator(
         dispatchImmediateScreenFrame()
         val primaryRoot = service.getActiveRootNode() ?: roots.firstOrNull()
         val summary = groundingEngine.formatElementsSummary(elements, primaryRoot)
-        Log.i(TAG, "Screen inspection generated:\n$summary")
+        logI("Screen inspection generated:\n$summary")
         return@withContext summary
     }
 
@@ -587,6 +660,7 @@ class VisualTaskOrchestrator(
         val rootBefore = service.getActiveRootNode()
         val elementsBefore = groundingEngine.scanScreen(rootBefore)
         val fingerprintBefore = groundingEngine.buildScreenFingerprint(rootBefore, elementsBefore)
+        val frameHashBefore = screenCaptureManager.computeCurrentFrameHash()
 
         val ok = service.performNormalizedGesture(
             action = action,
@@ -604,18 +678,18 @@ class VisualTaskOrchestrator(
                 isNoOp = true
             )
         }
-        delay(450)
-        dispatchImmediateScreenFrame()
-        val rootAfter = service.getActiveRootNode()
-        val elementsAfter = groundingEngine.scanScreen(rootAfter)
-        val fingerprintAfter = groundingEngine.buildScreenFingerprint(rootAfter, elementsAfter)
-        val summaryAfter = groundingEngine.formatElementsSummary(elementsAfter, rootAfter)
 
-        if (fingerprintBefore == fingerprintAfter) {
+        val stabilized = awaitStabilizedState(
+            service = service,
+            fingerprintBefore = fingerprintBefore,
+            frameHashBefore = frameHashBefore
+        )
+
+        if (!stabilized.anyDeltaDetected) {
             return@withContext TaskActionResult(
                 success = false,
-                message = "Performed '$action' at ($x, $y), but the visible UI tree did not change (no-op). Check the live screen feed or ask the user for guidance.",
-                currentStateSummary = summaryAfter,
+                message = "Performed '$action' at ($x, $y), but neither UI tree nor visual screen frame changed (no-op). Ask the user for guidance.",
+                currentStateSummary = stabilized.summary,
                 isNoOp = true
             )
         }
@@ -623,7 +697,7 @@ class VisualTaskOrchestrator(
         return@withContext TaskActionResult(
             success = true,
             message = "Performed '$action' gesture at ($x, $y) and verified screen update.",
-            currentStateSummary = summaryAfter
+            currentStateSummary = stabilized.summary
         )
     }
 

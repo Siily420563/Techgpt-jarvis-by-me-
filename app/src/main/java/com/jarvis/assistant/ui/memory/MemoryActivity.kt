@@ -18,6 +18,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.jarvis.assistant.JarvisApp
 import com.jarvis.assistant.R
 import com.jarvis.assistant.data.memory.MemoryEntity
+import com.jarvis.assistant.data.memory.SemanticMemoryIndex
 import com.jarvis.assistant.databinding.ActivityMemoryBinding
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -27,6 +28,8 @@ class MemoryActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMemoryBinding
     private val memoryRepo by lazy { JarvisApp.instance.memoryRepository }
+    private val memoryManager by lazy { JarvisApp.instance.memoryManager }
+    private val sessionBridgeManager by lazy { JarvisApp.instance.sessionBridgeManager }
     private lateinit var adapter: MemoryAdapter
 
     private var allMemories: List<MemoryEntity> = emptyList()
@@ -48,6 +51,7 @@ class MemoryActivity : AppCompatActivity() {
     private fun setupToolbar() {
         binding.btnBack.setOnClickListener { finish() }
         binding.btnAddMemory.setOnClickListener { showAddMemoryDialog() }
+        binding.btnClearBridges.setOnClickListener { confirmClearSessionBridges() }
     }
 
     private fun setupRecyclerView() {
@@ -67,7 +71,8 @@ class MemoryActivity : AppCompatActivity() {
             Pair(binding.chipCategoryPreferences, MemoryEntity.CATEGORY_PREFERENCES),
             Pair(binding.chipCategoryContacts, MemoryEntity.CATEGORY_CONTACTS),
             Pair(binding.chipCategoryRoutines, MemoryEntity.CATEGORY_ROUTINES),
-            Pair(binding.chipCategoryNotes, MemoryEntity.CATEGORY_NOTES)
+            Pair(binding.chipCategoryNotes, MemoryEntity.CATEGORY_NOTES),
+            Pair(binding.chipCategorySessionBridge, MemoryEntity.CATEGORY_SESSION_BRIDGE)
         )
 
         for ((view, category) in chips) {
@@ -112,35 +117,57 @@ class MemoryActivity : AppCompatActivity() {
     }
 
     private fun filterAndDisplay() {
+        val now = System.currentTimeMillis()
         val filtered = allMemories.filter { mem ->
-            val matchesCategory = (selectedCategory == "All" || mem.category.equals(selectedCategory, ignoreCase = true))
+            if (mem.isExpired(now)) return@filter false
+            val matchesCategory = when (selectedCategory) {
+                "All" -> mem.category != MemoryEntity.CATEGORY_SESSION_BRIDGE || searchQuery.isNotBlank()
+                else -> mem.category.equals(selectedCategory, ignoreCase = true)
+            }
             val matchesSearch = if (searchQuery.isBlank()) {
                 true
             } else {
-                mem.rawText.contains(searchQuery, ignoreCase = true) ||
-                mem.key.contains(searchQuery, ignoreCase = true) ||
-                mem.category.contains(searchQuery, ignoreCase = true)
+                SemanticMemoryIndex.matchesQuery(mem, searchQuery, now)
             }
             matchesCategory && matchesSearch
         }
 
-        binding.tvMemoryCount.text = if (selectedCategory == MemoryEntity.CATEGORY_SKILLS) {
-            "LEARNED SKILLS & TAUGHT TASKS (${filtered.size})"
-        } else {
-            "SAVED MEMORIES (${filtered.size})"
+        binding.btnClearBridges.visibility =
+            if (selectedCategory == MemoryEntity.CATEGORY_SESSION_BRIDGE && filtered.isNotEmpty()) View.VISIBLE else View.GONE
+
+        binding.tvMemoryCount.text = when (selectedCategory) {
+            MemoryEntity.CATEGORY_SKILLS -> "LEARNED SKILLS & TAUGHT TASKS (${filtered.size})"
+            MemoryEntity.CATEGORY_SESSION_BRIDGE -> "SESSION BRIDGES (${filtered.size})"
+            else -> "SAVED MEMORIES (${filtered.size})"
         }
         adapter.submitList(filtered)
 
         if (filtered.isEmpty()) {
             binding.tvNoMemories.visibility = View.VISIBLE
-            binding.tvNoMemories.text = if (selectedCategory == MemoryEntity.CATEGORY_SKILLS) {
-                "No learned tasks yet. Say 'Jarvis, main tumhe sikhata hoon' to teach any task by Voice + Touch!"
-            } else {
-                getString(R.string.no_memories)
+            binding.tvNoMemories.text = when (selectedCategory) {
+                MemoryEntity.CATEGORY_SKILLS ->
+                    "No learned tasks yet. Say 'Jarvis, main tumhe sikhata hoon' to teach any task by Voice + Touch!"
+                MemoryEntity.CATEGORY_SESSION_BRIDGE ->
+                    "No Session Bridges saved yet. Continuity snapshots are created automatically between sessions."
+                else -> getString(R.string.no_memories)
             }
         } else {
             binding.tvNoMemories.visibility = View.GONE
         }
+    }
+
+    private fun confirmClearSessionBridges() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Clear Session Bridges")
+            .setMessage("Remove all cross-session bridge summaries? Permanent facts, routines, and rules remain untouched.")
+            .setPositiveButton("CLEAR BRIDGES") { _, _ ->
+                lifecycleScope.launch {
+                    val count = sessionBridgeManager.clearSessionBridges()
+                    Toast.makeText(this@MemoryActivity, "Cleared $count Session Bridge(s)", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("CANCEL", null)
+            .show()
     }
 
     private fun showAddMemoryDialog() {
@@ -233,13 +260,7 @@ class MemoryActivity : AppCompatActivity() {
                 val newFact = editText.text.toString().trim()
                 if (newFact.isNotBlank()) {
                     lifecycleScope.launch {
-                        memoryRepo.updateMemory(
-                            memory.copy(
-                                rawText = newFact,
-                                value = newFact,
-                                timestamp = System.currentTimeMillis()
-                            )
-                        )
+                        memoryManager.editMemoryEntity(memory, newFact)
                         Toast.makeText(this@MemoryActivity, "Memory updated", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -254,7 +275,7 @@ class MemoryActivity : AppCompatActivity() {
             .setMessage("Are you sure you want JARVIS to forget this fact?\n\n\"${memory.rawText}\"")
             .setPositiveButton("DELETE") { _, _ ->
                 lifecycleScope.launch {
-                    memoryRepo.deleteMemoryById(memory.id)
+                    memoryManager.deleteMemoryByIdSynced(memory.id)
                     Toast.makeText(this@MemoryActivity, "Memory deleted", Toast.LENGTH_SHORT).show()
                 }
             }

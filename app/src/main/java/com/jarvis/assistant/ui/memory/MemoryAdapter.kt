@@ -31,10 +31,10 @@ class MemoryAdapter(
         fun bind(item: MemoryEntity) {
             binding.tvMemoryFact.text = item.rawText
             binding.tvMemoryDate.text = item.formattedDate
-            binding.tvMemoryCategory.text = if (item.category == MemoryEntity.CATEGORY_SKILLS) {
-                "LEARNED SKILL (TEACH MODE)"
-            } else {
-                item.category.uppercase()
+            binding.tvMemoryCategory.text = when (item.category) {
+                MemoryEntity.CATEGORY_SKILLS -> "LEARNED SKILL (TEACH MODE)"
+                MemoryEntity.CATEGORY_SESSION_BRIDGE -> "SESSION BRIDGE"
+                else -> item.category.uppercase()
             }
 
             val context = binding.root.context
@@ -44,12 +44,17 @@ class MemoryAdapter(
                 MemoryEntity.CATEGORY_ROUTINES -> R.color.neon_blue
                 MemoryEntity.CATEGORY_PERSONAL -> R.color.purple_glow
                 MemoryEntity.CATEGORY_CONTACTS -> R.color.status_green
+                MemoryEntity.CATEGORY_SESSION_BRIDGE -> R.color.neon_blue
                 else -> R.color.status_amber
             }
             val color = ContextCompat.getColor(context, colorRes)
             binding.tvMemoryCategory.setTextColor(color)
 
-            if (item.temporalType.isNotBlank() && item.temporalType != MemoryEntity.TEMPORAL_GENERAL) {
+            if (item.expiresAt != null) {
+                binding.tvMemoryTemporal.visibility = android.view.View.VISIBLE
+                binding.tvMemoryTemporal.text = "TEMP MOOD"
+                binding.tvMemoryTemporal.setTextColor(ContextCompat.getColor(context, R.color.status_amber))
+            } else if (item.temporalType.isNotBlank() && item.temporalType != MemoryEntity.TEMPORAL_GENERAL) {
                 binding.tvMemoryTemporal.visibility = android.view.View.VISIBLE
                 binding.tvMemoryTemporal.text = item.temporalType.uppercase()
                 val temporalColorRes = when (item.temporalType) {
@@ -65,7 +70,9 @@ class MemoryAdapter(
 
             if (!item.resolvedTime.isNullOrBlank()) {
                 binding.tvResolvedTime.visibility = android.view.View.VISIBLE
-                binding.tvResolvedTime.text = if (item.category == MemoryEntity.CATEGORY_SKILLS) {
+                binding.tvResolvedTime.text = if (item.category == MemoryEntity.CATEGORY_SKILLS ||
+                    item.category == MemoryEntity.CATEGORY_SESSION_BRIDGE
+                ) {
                     item.resolvedTime
                 } else {
                     "Target: ${item.resolvedTime}"

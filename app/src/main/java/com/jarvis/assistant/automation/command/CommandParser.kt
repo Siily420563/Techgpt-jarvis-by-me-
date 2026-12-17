@@ -72,7 +72,8 @@ object CommandParser {
         hasIncomingCall: Boolean = false,
         isAwaitingCallRejectChannel: Boolean = false
     ): ParsedCommandResult {
-        val rawOriginal = input
+        val normalizedInput = HinglishNormalizer.normalizeForCommand(input)
+        val rawOriginal = normalizedInput
             .replace(Regex("[.,!?:;\"'\\s]+$"), "")
             .trim()
         val rawNormalized = rawOriginal.lowercase(Locale.ROOT)
@@ -88,7 +89,7 @@ object CommandParser {
         }
 
         if (!hasIncomingCall && !isAwaitingConfirmation && !isAwaitingDisambiguation &&
-            isThirdPartySideConversation(input, clean)
+            isThirdPartySideConversation(normalizedInput, clean)
         ) {
             return ParsedCommandResult(null, 0.0f)
         }
@@ -364,17 +365,34 @@ object CommandParser {
             return ParsedCommandResult(JarvisCommand.ToggleSystemSetting(settingToken, "off"), 0.98f, "SYS_TOGGLE_OFF")
         }
 
+        // 2c-ii. Screen Vision / Screen Sharing Voice Toggle (On / Off)
+        val visionTarget = "(?:screen\\s+share|screen\\s+sharing|screen\\s+vision|live\\s+vision|vision\\s+mode|vision)"
+        if (clean.matches(Regex("$prefix(?:turn\\s+on|start|enable|activate|open)\\s+(?:the\\s+|my\\s+)?$visionTarget$")) ||
+            clean.matches(Regex("$prefix(?:turn|switch)\\s+(?:the\\s+|my\\s+)?$visionTarget\\s+on$")) ||
+            clean.matches(Regex("^$prefix$visionTarget(?:\\s+ko)?\\s+(?:on|chalu|start|enable)\\s*(?:karo|kar\\s+do|kar\\s+de|kijiye)?$")) ||
+            clean.matches(Regex("^$prefix(?:start|enable)\\s+sharing\\s+(?:my\\s+)?screen$"))
+        ) {
+            return ParsedCommandResult(JarvisCommand.SetScreenVision(true), 0.98f, "SCREEN_VISION_ON")
+        }
+        if (clean.matches(Regex("$prefix(?:turn\\s+off|stop|disable|deactivate|close)\\s+(?:the\\s+|my\\s+)?$visionTarget$")) ||
+            clean.matches(Regex("$prefix(?:turn|switch)\\s+(?:the\\s+|my\\s+)?$visionTarget\\s+off$")) ||
+            clean.matches(Regex("^$prefix$visionTarget(?:\\s+ko)?\\s+(?:off|band|stop|disable)\\s*(?:karo|kar\\s+do|kar\\s+de|kijiye)?$")) ||
+            clean.matches(Regex("^${prefix}stop\\s+sharing\\s+(?:my\\s+)?screen$"))
+        ) {
+            return ParsedCommandResult(JarvisCommand.SetScreenVision(false), 0.98f, "SCREEN_VISION_OFF")
+        }
+
         // 3. Flashlight / Torch Commands (Strict Anchoring & Natural Variations)
         if (clean.matches(Regex("$prefix(?:turn\\s+on|open|enable|switch\\s+on)\\s+(?:the\\s+)?(?:flash|flashlight|torch)$")) ||
             clean.matches(Regex("$prefix(?:turn|switch)\\s+(?:the\\s+)?(?:flash|flashlight|torch)\\s+on$")) ||
-            clean.matches(Regex("$prefix(?:flash|flashlight|torch)\\s+(?:on|chalu|jalao|chalu\\s+karo|chalu\\s+kar\\s+do|on\\s+karo)$")) ||
+            clean.matches(Regex("$prefix(?:flash|flashlight|torch)\\s+(?:on|chalu|jalao|(?:on|chalu)\\s+(?:karo|kar\\s+do|kar\\s+de|kardo|karde|kijiye))$")) ||
             clean.matches(Regex("$prefix(?:turn\\s+torch\\s+on|turn\\s+flashlight\\s+on)$"))
         ) {
             return ParsedCommandResult(JarvisCommand.Flash(true), 0.98f, "FLASH_ON")
         }
         if (clean.matches(Regex("$prefix(?:turn\\s+off|close|disable|switch\\s+off)\\s+(?:the\\s+)?(?:flash|flashlight|torch)$")) ||
             clean.matches(Regex("$prefix(?:turn|switch)\\s+(?:the\\s+)?(?:flash|flashlight|torch)\\s+off$")) ||
-            clean.matches(Regex("$prefix(?:flash|flashlight|torch)\\s+(?:off|band|bujhao|band\\s+karo|band\\s+kar\\s+do|off\\s+karo)$")) ||
+            clean.matches(Regex("$prefix(?:flash|flashlight|torch)\\s+(?:off|band|bujhao|(?:off|band)\\s+(?:karo|kar\\s+do|kar\\s+de|kardo|karde|kijiye))$")) ||
             clean.matches(Regex("$prefix(?:turn\\s+torch\\s+off|turn\\s+flashlight\\s+off)$"))
         ) {
             return ParsedCommandResult(JarvisCommand.Flash(false), 0.98f, "FLASH_OFF")

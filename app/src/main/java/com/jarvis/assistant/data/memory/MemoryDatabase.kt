@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.jarvis.assistant.data.schedule.ScheduleDao
 import com.jarvis.assistant.data.schedule.ScheduleEntity
 
-@Database(entities = [MemoryEntity::class, ScheduleEntity::class], version = 4, exportSchema = false)
+@Database(entities = [MemoryEntity::class, ScheduleEntity::class], version = 5, exportSchema = false)
 abstract class MemoryDatabase : RoomDatabase() {
 
     abstract fun memoryDao(): MemoryDao
@@ -55,6 +55,16 @@ abstract class MemoryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE memories ADD COLUMN expiresAt INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE memories ADD COLUMN lastAccessedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE memories ADD COLUMN accessCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE memories ADD COLUMN confidence REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE memories ADD COLUMN normalizedTokens TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile
         private var instance: MemoryDatabase? = null
 
@@ -65,8 +75,7 @@ abstract class MemoryDatabase : RoomDatabase() {
                     MemoryDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { instance = it }
             }

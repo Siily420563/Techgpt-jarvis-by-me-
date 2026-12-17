@@ -70,5 +70,6 @@ sealed class JarvisCommand {
         val label: String? = null
     ) : JarvisCommand()
     data class SendSms(val recipient: String, val message: String) : JarvisCommand()
+    data class SetScreenVision(val enabled: Boolean) : JarvisCommand()
 }
 

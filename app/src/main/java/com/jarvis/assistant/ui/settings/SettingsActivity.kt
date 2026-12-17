@@ -9,10 +9,14 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewAssetLoader
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,6 +39,8 @@ class SettingsActivity : AppCompatActivity() {
     private val youTubePrefs by lazy { JarvisApp.instance.youTubePreferences }
     private val youTubeManager by lazy { JarvisApp.instance.youTubeAutomationManager }
     private val memoryRepo by lazy { JarvisApp.instance.memoryRepository }
+    private val memoryManager by lazy { JarvisApp.instance.memoryManager }
+    private val sessionBridgeManager by lazy { JarvisApp.instance.sessionBridgeManager }
 
     private var isWebPageLoaded = false
 
@@ -95,19 +101,40 @@ class SettingsActivity : AppCompatActivity() {
         val settings: WebSettings = webView.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
-        settings.allowFileAccess = true
-        settings.allowContentAccess = true
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
         @Suppress("DEPRECATION")
-        settings.allowFileAccessFromFileURLs = true
+        settings.allowFileAccessFromFileURLs = false
         @Suppress("DEPRECATION")
-        settings.allowUniversalAccessFromFileURLs = true
+        settings.allowUniversalAccessFromFileURLs = false
+        settings.safeBrowsingEnabled = false
         settings.loadWithOverviewMode = true
         settings.useWideViewPort = true
         settings.cacheMode = WebSettings.LOAD_NO_CACHE
 
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
         webView.webChromeClient = WebChromeClient()
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest
+            ): WebResourceResponse? {
+                return assetLoader.shouldInterceptRequest(request.url)
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                isWebPageLoaded = false
+                android.util.Log.w("SettingsActivity", "WebView render process exited cleanly (crashed=${detail?.didCrash()})")
+                return true
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 isWebPageLoaded = true
@@ -118,7 +145,7 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         webView.addJavascriptInterface(SettingsWebBridge(), "JarvisSettingsBridge")
-        webView.loadUrl("file:///android_asset/settings/settings.html")
+        webView.loadUrl("https://appassets.androidplatform.net/assets/settings/settings.html")
     }
 
     private fun getPermissionsJsonObject(): JSONObject {
@@ -158,6 +185,8 @@ class SettingsActivity : AppCompatActivity() {
             put("proactiveFollowUpEnabled", preferences.isProactiveFollowUpEnabled)
             put("proactiveScreenVisionEnabled", preferences.isProactiveScreenVisionEnabled)
             put("quietHoursEnabled", preferences.isQuietHoursEnabled)
+            put("autoMemoryLearningEnabled", preferences.isAutoMemoryLearningEnabled)
+            put("multiAgentStatus", "ACTIVE • Orchestrator + 5 Workers")
             put("youtubeEnabled", youTubePrefs.isYouTubeEnabled)
             put("youtubeApiKey", youTubePrefs.youtubeApiKey)
             put("permissions", getPermissionsJsonObject())
@@ -281,9 +310,30 @@ class SettingsActivity : AppCompatActivity() {
             .setPositiveButton("CLEAR ALL") { _, _ ->
                 lifecycleScope.launch {
                     memoryRepo.clearAll()
-                    JarvisApp.instance.memoryManager.clearShortTermMemory()
+                    memoryManager.clearShortTermMemory()
                     Toast.makeText(this@SettingsActivity, "Memory database cleared", Toast.LENGTH_SHORT).show()
                     binding.webViewSettings.evaluateJavascript("if(window.showToast){ window.showToast('Memory database cleared'); }", null)
+                    binding.webViewSettings.evaluateJavascript("if(window.refreshInlineMemories){ window.refreshInlineMemories(); }", null)
+                }
+            }
+            .setNegativeButton("CANCEL", null)
+            .show()
+    }
+
+    private fun showClearSessionBridgesDialog() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Clear Session Bridges")
+            .setMessage("Clear recent cross-session episodic summaries? Your permanent memories, routines, and skills will stay safe.")
+            .setPositiveButton("CLEAR BRIDGES") { _, _ ->
+                lifecycleScope.launch {
+                    val count = sessionBridgeManager.clearSessionBridges()
+                    val msg = "Cleared $count Session Bridge(s)"
+                    Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_SHORT).show()
+                    val quoted = JSONObject.quote(msg)
+                    binding.webViewSettings.evaluateJavascript(
+                        "if(window.onSessionBridgesCleared){ window.onSessionBridgesCleared($count, $quoted); }",
+                        null
+                    )
                 }
             }
             .setNegativeButton("CANCEL", null)
@@ -373,10 +423,97 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun clearSessionBridges() {
+            runOnUiThread {
+                showClearSessionBridgesDialog()
+            }
+        }
+
+        @JavascriptInterface
         fun viewMemories() {
             runOnUiThread {
                 val intent = Intent(this@SettingsActivity, MemoryActivity::class.java)
                 startActivity(intent)
+            }
+        }
+
+        @JavascriptInterface
+        fun loadSettingsMemories(query: String, category: String) {
+            lifecycleScope.launch {
+                val now = System.currentTimeMillis()
+                try { memoryRepo.deleteExpiredMemories(now) } catch (_: Exception) {}
+                val all = memoryRepo.getAllMemories().filter { !it.isExpired(now) }
+                val byCat = when {
+                    category.equals("All", ignoreCase = true) || category.isBlank() ->
+                        all.filter { it.category != com.jarvis.assistant.data.memory.MemoryEntity.CATEGORY_SESSION_BRIDGE || query.isNotBlank() }
+                    else -> all.filter { it.category.equals(category, ignoreCase = true) }
+                }
+                val filtered = if (query.isBlank()) {
+                    byCat.take(40)
+                } else {
+                    com.jarvis.assistant.data.memory.SemanticMemoryIndex.search(
+                        query = query,
+                        candidates = byCat,
+                        topK = 40,
+                        includeSessionBridges = true,
+                        nowMillis = now
+                    ).map { it.entity }
+                }
+                val bridgeCount = all.count {
+                    it.category == com.jarvis.assistant.data.memory.MemoryEntity.CATEGORY_SESSION_BRIDGE
+                }
+                val arr = JSONArray()
+                filtered.forEach { m ->
+                    arr.put(JSONObject().apply {
+                        put("id", m.id)
+                        put("category", m.category)
+                        put("rawText", m.rawText)
+                        put("date", m.formattedDate)
+                        put("isTemp", m.expiresAt != null)
+                        put("resolvedTime", m.resolvedTime ?: "")
+                    })
+                }
+                val payload = JSONObject().apply {
+                    put("items", arr)
+                    put("bridgeCount", bridgeCount)
+                    put("totalCount", all.size)
+                }
+                val quoted = JSONObject.quote(payload.toString())
+                binding.webViewSettings.post {
+                    binding.webViewSettings.evaluateJavascript(
+                        "if(window.onSettingsMemoriesLoaded){ window.onSettingsMemoriesLoaded($quoted); }",
+                        null
+                    )
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun editMemoryFromSettings(id: Long, newText: String) {
+            lifecycleScope.launch {
+                val existing = memoryRepo.getMemoryById(id)
+                if (existing != null && newText.isNotBlank()) {
+                    memoryManager.editMemoryEntity(existing, newText.trim())
+                }
+                binding.webViewSettings.post {
+                    binding.webViewSettings.evaluateJavascript(
+                        "if(window.showToast){ window.showToast('Memory updated'); } if(window.refreshInlineMemories){ window.refreshInlineMemories(); }",
+                        null
+                    )
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun deleteMemoryFromSettings(id: Long) {
+            lifecycleScope.launch {
+                memoryManager.deleteMemoryByIdSynced(id)
+                binding.webViewSettings.post {
+                    binding.webViewSettings.evaluateJavascript(
+                        "if(window.showToast){ window.showToast('Memory deleted'); } if(window.refreshInlineMemories){ window.refreshInlineMemories(); }",
+                        null
+                    )
+                }
             }
         }
 
@@ -468,6 +605,7 @@ class SettingsActivity : AppCompatActivity() {
                 val proactiveFollowUpEnabled = json.optBoolean("proactiveFollowUpEnabled", true)
                 val proactiveScreenVisionEnabled = json.optBoolean("proactiveScreenVisionEnabled", true)
                 val quietHoursEnabled = json.optBoolean("quietHoursEnabled", true)
+                val autoMemoryLearningEnabled = json.optBoolean("autoMemoryLearningEnabled", true)
                 val youtubeEnabled = json.optBoolean("youtubeEnabled", true)
                 val youtubeApiKey = json.optString("youtubeApiKey", "").trim()
 
@@ -492,6 +630,7 @@ class SettingsActivity : AppCompatActivity() {
                 preferences.isProactiveFollowUpEnabled = proactiveFollowUpEnabled
                 preferences.isProactiveScreenVisionEnabled = proactiveScreenVisionEnabled
                 preferences.isQuietHoursEnabled = quietHoursEnabled
+                preferences.isAutoMemoryLearningEnabled = autoMemoryLearningEnabled
                 JarvisApp.instance.callManager.refreshTelephonyListener()
 
                 youTubePrefs.isYouTubeEnabled = youtubeEnabled

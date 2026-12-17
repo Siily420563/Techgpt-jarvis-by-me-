@@ -18,7 +18,12 @@ data class MemoryEntity(
     val targetKey: String = "",
     val preferredValue: String = "",
     val followUpAt: Long? = null,
-    val isResolved: Boolean = false
+    val isResolved: Boolean = false,
+    val expiresAt: Long? = null,
+    val lastAccessedAt: Long = System.currentTimeMillis(),
+    val accessCount: Int = 0,
+    val confidence: Float = 1.0f,
+    val normalizedTokens: String = ""
 ) {
     companion object {
         const val CATEGORY_SKILLS = "Skills"
@@ -27,6 +32,7 @@ data class MemoryEntity(
         const val CATEGORY_CONTACTS = "Contacts"
         const val CATEGORY_ROUTINES = "Routines"
         const val CATEGORY_NOTES = "Notes"
+        const val CATEGORY_SESSION_BRIDGE = "SessionBridge"
 
         const val TEMPORAL_UPCOMING = "Upcoming"
         const val TEMPORAL_PAST = "Past"
@@ -53,6 +59,10 @@ data class MemoryEntity(
             TEMPORAL_RECURRING,
             TEMPORAL_GENERAL
         )
+    }
+
+    fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        return expiresAt != null && expiresAt <= nowMillis
     }
 
     val formattedDate: String

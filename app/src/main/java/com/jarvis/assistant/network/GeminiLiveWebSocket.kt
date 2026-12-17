@@ -16,7 +16,7 @@ class GeminiLiveWebSocket(
     private val apiKey: String,
     private val model: String,
     private val voiceName: String,
-    private val systemPrompt: String,
+    @Volatile private var systemPrompt: String,
     private val listener: Listener,
     private val fallbackModels: List<String> = emptyList(),
     private val customGatewayUrl: String = ""
@@ -46,6 +46,7 @@ class GeminiLiveWebSocket(
         fun onError(message: String)
         fun onToolCall(callId: String, name: String, args: JSONObject)
         fun onActiveModelVerified(modelName: String, setupTier: SetupTier) {}
+        fun onBeforeSessionRenewal() {}
     }
 
     companion object {
@@ -660,9 +661,10 @@ class GeminiLiveWebSocket(
             // 45. delete_memory
             put(func(
                 name = "delete_memory",
-                description = "Deletes a saved memory or rule from Memory Core.",
+                description = "Deletes a saved memory or rule from Memory Core. If multiple memories match, ask user confirmation and re-call with confirmed=true or a specific numeric ID.",
                 properties = mapOf(
-                    "target_id_or_query" to prop("STRING", "Memory ID or keyword to delete.")
+                    "target_id_or_query" to prop("STRING", "Memory ID or keyword to delete."),
+                    "confirmed" to prop("BOOLEAN", "Optional confirmation flag (true only after user confirmed multi-match deletion).")
                 ),
                 required = listOf("target_id_or_query")
             ))
@@ -706,6 +708,26 @@ class GeminiLiveWebSocket(
                     "duration_ms" to prop("INTEGER", "Optional gesture duration in milliseconds.")
                 ),
                 required = listOf("action", "x", "y")
+            ))
+
+            // 50. execute_autonomous_task
+            put(func(
+                name = "execute_autonomous_task",
+                description = "Plans and silently executes complex multi-step UI/app tasks autonomously with closed-loop screen verification, automatic whole-screen Vision, and Circuit Breaker safety.",
+                properties = mapOf(
+                    "goal" to prop("STRING", "Natural-language Hinglish or English goal to execute autonomously.")
+                ),
+                required = listOf("goal")
+            ))
+
+            // 51. toggle_screen_vision
+            put(func(
+                name = "toggle_screen_vision",
+                description = "Turns whole-screen Screen Vision ON or OFF when requested by the user or needed to visually inspect the phone screen.",
+                properties = mapOf(
+                    "enabled" to prop("BOOLEAN", "True to turn Screen Vision ON, false to turn it OFF.")
+                ),
+                required = listOf("enabled")
             ))
         }
 
@@ -899,6 +921,11 @@ class GeminiLiveWebSocket(
     fun isSessionReady(): Boolean = isConnected.get() && isSetupComplete.get()
     fun getActiveModel(): String = activeModel
     fun getCurrentSetupTier(): SetupTier = currentSetupTier
+    fun updateSystemPrompt(newPrompt: String) {
+        if (newPrompt.isNotBlank()) {
+            systemPrompt = newPrompt
+        }
+    }
 
     fun connect(scope: CoroutineScope) {
         coroutineScope = scope
@@ -1255,6 +1282,7 @@ class GeminiLiveWebSocket(
             // 0c. Server goAway warning
             if (json.has("goAway")) {
                 Log.i(TAG, "Received goAway from Gemini Live -> proactively renewing connection with session resumption")
+                listener.onBeforeSessionRenewal()
                 webSocket?.close(1000, "GoAway renewal")
                 return
             }
@@ -1471,7 +1499,9 @@ class GeminiLiveWebSocket(
         sessionRenewalJob = coroutineScope?.launch(Dispatchers.IO) {
             delay(GeminiConstants.SESSION_RENEWAL_MS)
             if (isActive && !isManuallyStopped.get()) {
-                Log.d(TAG, "9-minute session threshold reached. Seamlessly renewing session...")
+                Log.d(TAG, "9-minute session threshold reached. Saving bridge & renewing session...")
+                listener.onBeforeSessionRenewal()
+                delay(450L)
                 webSocket?.close(1000, "Session renewal")
             }
         }

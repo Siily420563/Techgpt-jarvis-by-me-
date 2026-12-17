@@ -42,6 +42,11 @@ object ExecutionSafetyGate {
         "upi pin",
         "enter pin",
         "place order",
+        "confirm order",
+        "order now",
+        "confirm booking",
+        "order confirm",
+        "khana order",
         "complete purchase",
         "checkout",
         "buy now",
@@ -52,7 +57,28 @@ object ExecutionSafetyGate {
         "format data",
         "delete account",
         "permanently delete",
-        "delete all"
+        "delete all",
+        "uninstall app",
+        "remove app",
+        "delete app",
+        "app delete",
+        "app hatao",
+        "uninstall kar",
+        "post tweet",
+        "publish post",
+        "share publicly",
+        "upload post",
+        "post now",
+        "go live",
+        "status post",
+        "reel post",
+        "story post",
+        "tweet now",
+        "post kar do",
+        "post kardo",
+        "upload kar do",
+        "upload kardo",
+        "share post"
     )
 
     // Standalone short words matched with word boundaries so e.g. "Google Pay" launcher isn't treated like "Pay" inside normal titles unless unambiguous
@@ -60,7 +86,8 @@ object ExecutionSafetyGate {
         Regex("\\bpay\\s*\\d+\\b", RegexOption.IGNORE_CASE),
         Regex("\\bpay\\b", RegexOption.IGNORE_CASE),
         Regex("\\bupi\\b", RegexOption.IGNORE_CASE),
-        Regex("\\bcheckout\\b", RegexOption.IGNORE_CASE)
+        Regex("\\bcheckout\\b", RegexOption.IGNORE_CASE),
+        Regex("\\buninstall\\b", RegexOption.IGNORE_CASE)
     )
 
     @Volatile
@@ -204,8 +231,24 @@ object ExecutionSafetyGate {
 
         stagePendingConfirmation(targetName.ifBlank { matchedRisk }, matchedRisk)
         val displayTarget = targetName.ifBlank { matchedRisk }
-        val warning = "Safety Gate: Action '$displayTarget' involves a payment or critical operation ($matchedRisk). Ask the user for explicit verbal confirmation before tapping this button."
+        val warning = "Safety Gate: Action '$displayTarget' involves a high-risk operation ($matchedRisk). Ask the user for explicit verbal confirmation before proceeding."
         logW(warning)
         return Pair(false, warning)
+    }
+
+    /**
+     * Evaluates non-UI or planned orchestrator tool calls against Tier 3 High-Risk rules.
+     */
+    @Synchronized
+    fun evaluateToolSafety(
+        toolName: String,
+        argsDescription: String,
+        recentUserSpeech: String = ""
+    ): Pair<Boolean, String?> {
+        return evaluateUiClickSafety(
+            targetName = argsDescription,
+            description = toolName,
+            recentUserSpeech = recentUserSpeech
+        )
     }
 }

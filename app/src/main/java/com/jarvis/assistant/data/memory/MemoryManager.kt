@@ -18,11 +18,20 @@ class MemoryManager(
     private val chatRepository: com.jarvis.assistant.data.repository.ChatRepository,
     private val scope: CoroutineScope,
     var scheduleManager: com.jarvis.assistant.data.schedule.ScheduleManager? = null,
-    var notificationManager: com.jarvis.assistant.automation.notification.JarvisNotificationManager? = null
+    var notificationManager: com.jarvis.assistant.automation.notification.JarvisNotificationManager? = null,
+    var sessionBridgeManager: SessionBridgeManager? = null
 ) {
     companion object {
         private const val TAG = "MemoryManager"
         private const val MAX_SHORT_TERM_TURNS = 25
+
+        private fun logI(msg: String) {
+            try { Log.i(TAG, msg) } catch (_: RuntimeException) {}
+        }
+
+        private fun logW(msg: String) {
+            try { Log.w(TAG, msg) } catch (_: RuntimeException) {}
+        }
     }
 
     private val conflictResolver = MemoryConflictResolver(repository)
@@ -63,7 +72,7 @@ class MemoryManager(
                     preferences.preferredMediaApp = musicRule.preferredValue.trim()
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Rule cache refresh warning: ${e.message}")
+                logW("Rule cache refresh warning: ${e.message}")
             }
         }
     }
@@ -215,7 +224,7 @@ class MemoryManager(
         // Immediately sync in-memory caches & AppPreferences
         if (normalizedRuleType == MemoryEntity.RULE_TYPE_CONTACT_PREFERENCE && cleanTarget.isNotBlank() && cleanPreferred.isNotBlank()) {
             contactPreferenceCache[cleanTarget] = cleanPreferred
-            Log.i(TAG, "Active Contact Rule enforced: '$cleanTarget' -> '$cleanPreferred'")
+            logI("Active Contact Rule enforced: '$cleanTarget' -> '$cleanPreferred'")
         } else if (normalizedRuleType == MemoryEntity.RULE_TYPE_APP_PREFERENCE) {
             if (cleanTarget.isBlank() || cleanTarget.contains("music") || cleanTarget.contains("song") ||
                 cleanTarget.contains("gana") || cleanTarget.contains("audio") || cleanTarget.contains("media") ||
@@ -226,7 +235,7 @@ class MemoryManager(
                 } else {
                     cleanPreferred
                 }
-                Log.i(TAG, "Active Media App Rule enforced: preferredMediaApp='${preferences.preferredMediaApp}'")
+                logI("Active Media App Rule enforced: preferredMediaApp='${preferences.preferredMediaApp}'")
             }
             if (cleanPreferred.isNotBlank()) {
                 preferences.favoriteApp = cleanPreferred
@@ -255,8 +264,13 @@ class MemoryManager(
         val targetEntity = if (idNum != null) {
             repository.getMemoryById(idNum)
         } else {
-            val matches = repository.searchMemories(cleanQuery)
-            matches.firstOrNull()
+            val ranked = SemanticMemoryIndex.search(
+                query = cleanQuery,
+                candidates = repository.getAllMemories(),
+                topK = 3,
+                includeSessionBridges = true
+            )
+            ranked.firstOrNull()?.entity ?: repository.searchMemories(cleanQuery).firstOrNull()
         }
 
         if (targetEntity != null) {
@@ -279,7 +293,7 @@ class MemoryManager(
             }
             syncPreferencesFromFact(cleanNewFact, null)
             refreshRuleCachesAsync()
-            Log.i(TAG, "Edited memory id=${updated.id}: '${targetEntity.rawText}' -> '${updated.rawText}'")
+            logI("Edited memory id=${updated.id}: '${targetEntity.rawText}' -> '${updated.rawText}'")
             return Pair(true, "Updated memory (ID ${updated.id}) from '${targetEntity.rawText}' to '${updated.rawText}'.")
         }
 
@@ -290,10 +304,45 @@ class MemoryManager(
     }
 
     /**
-     * Deletes a memory or rule by ID or keyword when the user commands SARA to forget/delete it.
+     * Direct UI-synced update used by MemoryActivity & Settings inline editor so rule caches stay consistent.
      */
-    suspend fun deleteMemoryByVoice(queryOrId: String): Pair<Boolean, String> {
-        val clean = queryOrId
+    suspend fun editMemoryEntity(memory: MemoryEntity, newRawText: String): MemoryEntity {
+        val clean = newRawText.trim()
+        val updated = memory.copy(
+            rawText = clean,
+            value = clean,
+            preferredValue = if (memory.ruleType != MemoryEntity.RULE_TYPE_FACT) clean else memory.preferredValue,
+            timestamp = System.currentTimeMillis()
+        )
+        repository.updateMemory(updated)
+        if (updated.ruleType == MemoryEntity.RULE_TYPE_CONTACT_PREFERENCE && updated.targetKey.isNotBlank()) {
+            contactPreferenceCache[updated.targetKey.lowercase(Locale.ROOT)] = updated.preferredValue
+        } else if (updated.ruleType == MemoryEntity.RULE_TYPE_APP_PREFERENCE) {
+            preferences.preferredMediaApp = if (updated.preferredValue.equals("youtube", ignoreCase = true)) "" else updated.preferredValue
+        }
+        syncPreferencesFromFact(clean, null)
+        refreshRuleCachesAsync()
+        return updated
+    }
+
+    suspend fun deleteMemoryByIdSynced(id: Long): Boolean {
+        val existing = repository.getMemoryById(id) ?: return false
+        repository.deleteMemoryById(id)
+        clearPreferenceIfDeleted(existing)
+        refreshRuleCachesAsync()
+        return true
+    }
+
+    /**
+     * Deletes a memory or rule by ID or keyword when the user commands the assistant to forget/delete it.
+     * Enforces multi-match guard: if >1 rows match without explicit confirmation, lists candidates instead of deleting.
+     */
+    suspend fun deleteMemoryByVoice(queryOrId: String, confirmed: Boolean = false): Pair<Boolean, String> {
+        val rawTrimmed = queryOrId.trim()
+        val hasConfirmPhrase = confirmed || Regex("(?i)\\b(confirm|yes\\s+delete\\s+all|delete\\s+all)\\b").containsMatchIn(rawTrimmed)
+
+        val clean = rawTrimmed
+            .replace(Regex("(?i)\\b(confirm|yes\\s+delete\\s+all|delete\\s+all)\\b"), "")
             .replace(Regex("(?i)^(hey\\s+jarvis|hey\\s+sara|hey\\s+friday|hey\\s+venom|jarvis|sara|friday|venom|please)?\\s*(forget\\s+that|forget\\s+my|forget\\s+about|forget|delete\\s+memory|remove\\s+memory|ye\\s+baat\\s+bhool\\s+jao|bhool\\s+jao)\\s*"), "")
             .trim()
 
@@ -312,8 +361,26 @@ class MemoryManager(
             }
         }
 
-        val matches = repository.searchMemories(clean)
+        val directMatches = repository.searchMemories(clean)
+        val matches = if (directMatches.isNotEmpty()) {
+            directMatches
+        } else {
+            SemanticMemoryIndex.search(
+                query = clean,
+                candidates = repository.getAllMemories(),
+                topK = 8,
+                includeSessionBridges = true
+            ).map { it.entity }
+        }
+
         if (matches.isNotEmpty()) {
+            if (matches.size > 1 && !hasConfirmPhrase) {
+                val listText = matches.take(6).joinToString("; ") { "[#${it.id}] ${it.rawText}" }
+                return Pair(
+                    false,
+                    "Found ${matches.size} matching memories for '$clean': $listText. Please tell me the exact #ID to delete, or confirm deleting all of them."
+                )
+            }
             matches.forEach { clearPreferenceIfDeleted(it) }
             val deletedCount = repository.deleteMemoriesByIds(matches.map { it.id })
             refreshRuleCachesAsync()
@@ -322,7 +389,10 @@ class MemoryManager(
 
         // Also check if user asked to reset media app preference or contact rule
         val lower = clean.lowercase(Locale.ROOT)
-        if (lower.contains("echo") || lower.contains("music app") || lower.contains("song app")) {
+        val savedMediaApp = preferences.preferredMediaApp.trim().lowercase(Locale.ROOT)
+        if ((savedMediaApp.isNotBlank() && lower.contains(savedMediaApp)) ||
+            lower.contains("music app") || lower.contains("song app") || lower.contains("media app")
+        ) {
             preferences.preferredMediaApp = ""
             return Pair(true, "Cleared custom music app rule; reset to default.")
         }
@@ -341,11 +411,22 @@ class MemoryManager(
     }
 
     suspend fun searchMemoriesSummary(query: String): String {
+        val now = System.currentTimeMillis()
+        repository.deleteExpiredMemories(now)
         val clean = query.trim()
+        val includeBridges = clean.contains("bridge", ignoreCase = true) || clean.contains("session", ignoreCase = true)
         val list = if (clean.isBlank() || clean.equals("all", ignoreCase = true)) {
-            repository.getAllMemories().take(15)
+            repository.getAllMemories()
+                .filter { !it.isExpired(now) && it.category != MemoryEntity.CATEGORY_SESSION_BRIDGE }
+                .take(15)
         } else {
-            repository.searchMemories(clean).take(15)
+            SemanticMemoryIndex.search(
+                query = clean,
+                candidates = repository.getAllMemories(),
+                topK = 15,
+                includeSessionBridges = includeBridges,
+                nowMillis = now
+            ).map { it.entity }
         }
 
         if (list.isEmpty()) {
@@ -356,10 +437,31 @@ class MemoryManager(
             }
         }
 
+        list.forEach { mem ->
+            try { repository.touchMemoryAccess(mem.id, now) } catch (_: Exception) {}
+        }
+
         return list.joinToString("\n") { mem ->
             val ruleBadge = if (mem.ruleType != MemoryEntity.RULE_TYPE_FACT) " [Rule: ${mem.ruleType} -> ${mem.preferredValue}]" else ""
             "- (ID: ${mem.id}) [${mem.category}] ${mem.rawText}$ruleBadge"
         }
+    }
+
+    suspend fun getRelevantMemoryContext(query: String, topK: Int = 5): String {
+        val now = System.currentTimeMillis()
+        repository.deleteExpiredMemories(now)
+        val hits = SemanticMemoryIndex.search(
+            query = query,
+            candidates = repository.getAllMemories(),
+            topK = topK,
+            includeSessionBridges = false,
+            nowMillis = now
+        )
+        if (hits.isEmpty()) return ""
+        hits.forEach { hit ->
+            try { repository.touchMemoryAccess(hit.entity.id, now) } catch (_: Exception) {}
+        }
+        return hits.joinToString("\n") { "- [${it.entity.category}] ${it.entity.rawText}" }
     }
 
     /**
@@ -408,7 +510,7 @@ class MemoryManager(
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Auto-schedule sync warning: ${e.message}")
+                logW("Auto-schedule sync warning: ${e.message}")
             }
         }
 
@@ -441,7 +543,7 @@ class MemoryManager(
         learnPreferencesFromConversation(clean)
 
         val result = conflictResolver.resolveAndSaveFact(clean)
-        Log.i(TAG, "rememberFact resolved with action ${result.action}: ${result.message}")
+        logI("rememberFact resolved with action ${result.action}: ${result.message}")
 
         val response = if (result.supersededCount > 0) {
             "$userTitle, maine purani info update karke ye save kar liya hai: $clean."
@@ -462,7 +564,7 @@ class MemoryManager(
         val userTitle = activeUserTitle()
         val all = repository.getAllMemories()
         if (all.isEmpty()) {
-            return "$userTitle, my memory core is currently empty. You can tell me things like 'My birthday is 15th August' or 'Always play songs on Echo app'."
+            return "$userTitle, my memory core is currently empty. You can tell me things like 'My birthday is 15th August' or 'Always play songs using my preferred music app'."
         }
 
         val count = all.size
@@ -538,7 +640,7 @@ class MemoryManager(
         if (clean.isBlank() || clean.equals("my favorite song", ignoreCase = true) || clean.equals("favorite song", ignoreCase = true)) return
 
         val currentFav = preferences.recordSongPlay(clean)
-        Log.i(TAG, "Tracked song play: '$clean'. Current top favorite: '$currentFav'")
+        logI("Tracked song play: '$clean'. Current top favorite: '$currentFav'")
 
         scope.launch(Dispatchers.IO) {
             repository.saveMemory(
@@ -575,17 +677,17 @@ class MemoryManager(
 
         val prefFav = preferences.favoriteSong
         if (prefFav.isNotBlank()) {
-            Log.i(TAG, "Resolved 'my favorite song' from preferences: $prefFav")
+            logI("Resolved 'my favorite song' from preferences: $prefFav")
             return prefFav
         }
 
         val mostPlayed = preferences.getSongPlayCounts().maxByOrNull { it.value }?.key
         if (!mostPlayed.isNullOrBlank()) {
-            Log.i(TAG, "Resolved 'my favorite song' from play count history: $mostPlayed")
+            logI("Resolved 'my favorite song' from play count history: $mostPlayed")
             return mostPlayed
         }
 
-        Log.i(TAG, "No favorite song learned yet")
+        logI("No favorite song learned yet")
         return ""
     }
 
@@ -619,7 +721,7 @@ class MemoryManager(
                         targetKey = baseName,
                         preferredValue = preferredContact
                     )
-                    Log.i(TAG, "Learned deterministic contact rule from speech: '$baseName' -> '$preferredContact'")
+                    logI("Learned deterministic contact rule from speech: '$baseName' -> '$preferredContact'")
                 }
             }
 
@@ -648,7 +750,7 @@ class MemoryManager(
                         targetKey = "music_player",
                         preferredValue = appName
                     )
-                    Log.i(TAG, "Learned deterministic media app preference from speech: $appName")
+                    logI("Learned deterministic media app preference from speech: $appName")
                 }
             }
 
@@ -672,7 +774,7 @@ class MemoryManager(
                         key = "birthday",
                         value = bday
                     )
-                    Log.i(TAG, "Learned user's birthday: $bday")
+                    logI("Learned user's birthday: $bday")
                 }
             }
 
@@ -690,7 +792,7 @@ class MemoryManager(
                         key = "age",
                         value = ageStr
                     )
-                    Log.i(TAG, "Learned user's age: $ageStr")
+                    logI("Learned user's age: $ageStr")
                 }
             }
 
@@ -709,7 +811,7 @@ class MemoryManager(
                         key = "location",
                         value = loc
                     )
-                    Log.i(TAG, "Learned user's location: $loc")
+                    logI("Learned user's location: $loc")
                 }
             }
 
@@ -726,7 +828,7 @@ class MemoryManager(
                         key = "user_name",
                         value = name
                     )
-                    Log.i(TAG, "Learned user's name: $name")
+                    logI("Learned user's name: $name")
                 }
             }
 
@@ -742,7 +844,7 @@ class MemoryManager(
                     key = "routine_wake_up",
                     value = time
                 )
-                Log.i(TAG, "Learned wake up routine: $time")
+                logI("Learned wake up routine: $time")
             }
 
             val sleepMatch = Regex("(?i).*\\b(?:i\\s+sleep\\s+at|i\\s+go\\s+to\\s+bed\\s+at|i\\s+go\\s+to\\s+sleep\\s+at|my\\s+sleeping\\s+time\\s+is|bedtime\\s+is)\\s+([0-9:apmAPM\\s]+?)(?:\\s+(?:at\\s+night|everyday|daily|pm))?[.,!]?$").find(clean)
@@ -756,7 +858,7 @@ class MemoryManager(
                     key = "routine_sleep",
                     value = time
                 )
-                Log.i(TAG, "Learned sleep routine: $time")
+                logI("Learned sleep routine: $time")
             }
 
             val gymMatch = Regex("(?i).*\\b(?:i\\s+go\\s+to\\s+gym\\s+at|gym\\s+time\\s+is|workout\\s+at)\\s+([0-9:apmAPM\\s]+?)(?:\\s+(?:everyday|daily|pm|am))?[.,!]?$").find(clean)
@@ -770,7 +872,7 @@ class MemoryManager(
                     key = "routine_gym",
                     value = time
                 )
-                Log.i(TAG, "Learned gym routine: $time")
+                logI("Learned gym routine: $time")
             }
 
             val workMatch = Regex("(?i).*\\b(?:i\\s+go\\s+to\\s+(?:office|work)\\s+at|(?:office|work)\\s+time\\s+is|work\\s+starts\\s+at)\\s+([0-9:apmAPM\\s]+?)(?:\\s+(?:daily|everyday|am))?[.,!]?$").find(clean)
@@ -783,7 +885,7 @@ class MemoryManager(
                     key = "routine_work",
                     value = time
                 )
-                Log.i(TAG, "Learned work routine: $time")
+                logI("Learned work routine: $time")
             }
 
             val generalRoutineMatch = Regex("(?i).*\\b(?:my\\s+(?:daily\\s+)?routine\\s+is|mera\\s+(?:daily\\s+)?routine\\s+(?:hai|ye\\s+hai))\\s*[:\\-]?\\s*(.+)$").find(clean)
@@ -798,7 +900,7 @@ class MemoryManager(
                         key = "routine_daily",
                         value = routineText
                     )
-                    Log.i(TAG, "Learned general daily routine: $routineText")
+                    logI("Learned general daily routine: $routineText")
                 }
             }
 
@@ -817,7 +919,7 @@ class MemoryManager(
                         key = "favorite_song",
                         value = song
                     )
-                    Log.i(TAG, "Learned user's favorite song from conversation: $song")
+                    logI("Learned user's favorite song from conversation: $song")
                 }
             }
 
@@ -835,7 +937,7 @@ class MemoryManager(
                         key = "favorite_app",
                         value = app
                     )
-                    Log.i(TAG, "Learned user's favorite app from conversation: $app")
+                    logI("Learned user's favorite app from conversation: $app")
                 }
             }
 
@@ -850,7 +952,7 @@ class MemoryManager(
                         key = "food_$food",
                         value = food
                     )
-                    Log.i(TAG, "Learned food preference from conversation: $food")
+                    logI("Learned food preference from conversation: $food")
                 }
             }
 
@@ -870,14 +972,18 @@ class MemoryManager(
                         preferredValue = name
                     )
                     contactPreferenceCache[relation.lowercase(Locale.ROOT)] = name
-                    Log.i(TAG, "Learned personal contact relationship: $name ($relation)")
+                    logI("Learned personal contact relationship: $name ($relation)")
                 }
             }
         }
     }
 
     suspend fun getSystemPromptContext(): String {
-        val all = repository.getAllMemories()
+        val now = System.currentTimeMillis()
+        try { repository.deleteExpiredMemories(now) } catch (_: Exception) {}
+        val all = repository.getAllMemories().filter {
+            !it.isExpired(now) && it.category != MemoryEntity.CATEGORY_SESSION_BRIDGE
+        }
         val favSong = resolveSongQuery("my favorite song")
         val preferredMusicApp = resolvePreferredMediaApp() ?: "YouTube"
         val resolvedUserTitle = com.jarvis.assistant.data.model.GeminiConstants.getUserTitleForPersona(
@@ -950,10 +1056,18 @@ class MemoryManager(
         if (otherMemories.isNotEmpty()) {
             sb.append("\n[SAVED USER FACTS & PREFERENCES]:\n")
             otherMemories.take(25).forEach { mem ->
-                sb.append("- (ID: ${mem.id}) [${mem.category}] ${mem.rawText}\n")
+                val ttlTag = if (mem.expiresAt != null) " [Mood/Temp]" else ""
+                sb.append("- (ID: ${mem.id}) [${mem.category}]$ttlTag ${mem.rawText}\n")
             }
         }
         sb.append("(Use these personal facts and rules naturally. When the user asks to save a rule, edit a memory, or delete/forget a memory, call `save_memory_rule`, `edit_memory`, or `delete_memory` immediately.)\n")
+
+        // Cross-session episodic continuity (top 2 bridges from last 48 hours)
+        val bridgeMgr = sessionBridgeManager ?: SessionBridgeManager(repository)
+        val bridgesCtx = bridgeMgr.loadRecentBridgesContext(now)
+        if (bridgesCtx.isNotBlank()) {
+            sb.append(bridgesCtx)
+        }
 
         scheduleManager?.let {
             sb.append(it.buildPromptScheduleContext())

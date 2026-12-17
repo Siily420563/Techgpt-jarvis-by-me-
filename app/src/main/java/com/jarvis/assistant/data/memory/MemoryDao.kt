@@ -18,10 +18,10 @@ interface MemoryDao {
     @Query("SELECT * FROM memories WHERE category = :category ORDER BY timestamp DESC")
     fun getMemoriesByCategoryFlow(category: String): Flow<List<MemoryEntity>>
 
-    @Query("SELECT * FROM memories WHERE rawText LIKE '%' || :query || '%' OR `key` LIKE '%' || :query || '%' OR `value` LIKE '%' || :query || '%' OR targetKey LIKE '%' || :query || '%' OR preferredValue LIKE '%' || :query || '%' ORDER BY timestamp DESC")
+    @Query("SELECT * FROM memories WHERE rawText LIKE '%' || :query || '%' OR `key` LIKE '%' || :query || '%' OR `value` LIKE '%' || :query || '%' OR targetKey LIKE '%' || :query || '%' OR preferredValue LIKE '%' || :query || '%' OR normalizedTokens LIKE '%' || :query || '%' ORDER BY timestamp DESC")
     fun searchMemoriesFlow(query: String): Flow<List<MemoryEntity>>
 
-    @Query("SELECT * FROM memories WHERE rawText LIKE '%' || :query || '%' OR `key` LIKE '%' || :query || '%' OR `value` LIKE '%' || :query || '%' OR targetKey LIKE '%' || :query || '%' OR preferredValue LIKE '%' || :query || '%' ORDER BY timestamp DESC")
+    @Query("SELECT * FROM memories WHERE rawText LIKE '%' || :query || '%' OR `key` LIKE '%' || :query || '%' OR `value` LIKE '%' || :query || '%' OR targetKey LIKE '%' || :query || '%' OR preferredValue LIKE '%' || :query || '%' OR normalizedTokens LIKE '%' || :query || '%' ORDER BY timestamp DESC")
     suspend fun searchMemories(query: String): List<MemoryEntity>
 
     @Query("SELECT * FROM memories WHERE ruleType = :ruleType ORDER BY timestamp DESC")
@@ -32,6 +32,21 @@ interface MemoryDao {
 
     @Query("UPDATE memories SET isResolved = :resolved WHERE id = :id")
     suspend fun markMemoryResolved(id: Long, resolved: Boolean = true)
+
+    @Query("UPDATE memories SET lastAccessedAt = :nowMillis, accessCount = accessCount + 1 WHERE id = :id")
+    suspend fun touchMemoryAccess(id: Long, nowMillis: Long)
+
+    @Query("DELETE FROM memories WHERE expiresAt IS NOT NULL AND expiresAt <= :nowMillis")
+    suspend fun deleteExpiredMemories(nowMillis: Long): Int
+
+    @Query("SELECT * FROM memories WHERE category = :category AND timestamp >= :minTimestamp ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecentByCategory(category: String, minTimestamp: Long, limit: Int): List<MemoryEntity>
+
+    @Query("DELETE FROM memories WHERE category = :category")
+    suspend fun deleteByCategory(category: String): Int
+
+    @Query("SELECT COUNT(*) FROM memories WHERE category = :category")
+    suspend fun countByCategory(category: String): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMemory(memory: MemoryEntity): Long

@@ -58,10 +58,12 @@ class MainActivity : AppCompatActivity() {
                     if (projection != null) {
                         val metrics = resources.displayMetrics
                         JarvisConversationService.startScreenCapture(projection, metrics)
+                        JarvisConversationService.completeScreenCaptureConsent(true)
                         Toast.makeText(this, "JARVIS Screen Vision Active", Toast.LENGTH_SHORT).show()
                         orbHelper.updateScreenShareState(true)
                     } else {
                         JarvisConversationService.demoteFromMediaProjection()
+                        JarvisConversationService.completeScreenCaptureConsent(false)
                         Toast.makeText(this, "Screen capture unavailable", Toast.LENGTH_SHORT).show()
                         orbHelper.updateScreenShareState(false)
                     }
@@ -72,15 +74,18 @@ class MainActivity : AppCompatActivity() {
                         putExtra(JarvisConversationService.EXTRA_PROJECTION_RESULT_DATA, result.data)
                     }
                     androidx.core.content.ContextCompat.startForegroundService(this, serviceIntent)
+                    JarvisConversationService.completeScreenCaptureConsent(true)
                     Toast.makeText(this, "Activating JARVIS Screen Vision...", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 android.util.Log.e("MainActivity", "Error starting MediaProjection: ${e.message}", e)
                 JarvisConversationService.demoteFromMediaProjection()
+                JarvisConversationService.completeScreenCaptureConsent(false)
                 Toast.makeText(this, "Screen capture failed: ${e.message}", Toast.LENGTH_LONG).show()
                 orbHelper.updateScreenShareState(false)
             }
         } else {
+            JarvisConversationService.completeScreenCaptureConsent(false)
             Toast.makeText(this, "Screen capture permission denied.", Toast.LENGTH_SHORT).show()
             orbHelper.updateScreenShareState(false)
         }
@@ -94,6 +99,24 @@ class MainActivity : AppCompatActivity() {
         com.jarvis.assistant.ui.theme.LiquidGlassSystemUi.applySystemBarsAndWebViewTheme(this, binding.webViewOrb)
         setupOrb()
         observeViewModel()
+        handleAutoScreenVisionIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAutoScreenVisionIntent(intent)
+    }
+
+    private fun handleAutoScreenVisionIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(JarvisConversationService.EXTRA_REQUEST_SCREEN_VISION, false) == true) {
+            intent.removeExtra(JarvisConversationService.EXTRA_REQUEST_SCREEN_VISION)
+            if (!JarvisConversationService.isScreenSharing.value) {
+                screenCaptureLauncher.launch(mediaProjectionManager.createScreenCaptureIntent())
+            } else {
+                JarvisConversationService.completeScreenCaptureConsent(true)
+            }
+        }
     }
 
     override fun onResume() {
@@ -301,6 +324,16 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     viewModel.eventFlow.collect { message ->
                         Snackbar.make(binding.rootLayout, message, Snackbar.LENGTH_LONG).show()
+                    }
+                }
+
+                launch {
+                    JarvisConversationService.screenCaptureRequests.collect {
+                        if (!JarvisConversationService.isScreenSharing.value) {
+                            screenCaptureLauncher.launch(mediaProjectionManager.createScreenCaptureIntent())
+                        } else {
+                            JarvisConversationService.completeScreenCaptureConsent(true)
+                        }
                     }
                 }
             }
