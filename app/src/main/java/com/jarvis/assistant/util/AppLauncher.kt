@@ -5,9 +5,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
+import java.net.URLEncoder
+import java.util.Locale
 
 /**
  * Lets JARVIS open any app installed on the device by spoken name,
@@ -33,6 +36,20 @@ object AppLauncher {
         data class NotFound(val appName: String) : OpenAppResult()
         object Failure : OpenAppResult()
     }
+
+    data class DeepLinkRoute(
+        val appKey: String,
+        val primaryUri: String,
+        val fallbackWebUrl: String? = null,
+        val fallbackPackage: String? = null,
+        val requiresContactSelection: Boolean = false,
+        val description: String = ""
+    )
+
+    private val ALLOWED_DEEP_LINK_SCHEMES = setOf("https", "http", "tg", "instagram", "whatsapp")
+    private const val PKG_TELEGRAM = "org.telegram.messenger"
+    private const val PKG_INSTAGRAM = "com.instagram.android"
+    private const val PKG_WHATSAPP = "com.whatsapp"
 
     /**
      * Returns every user-launchable app across all user profiles (main user + dual app profiles).
@@ -106,7 +123,7 @@ object AppLauncher {
             .sortedWith(compareBy({ it.label.lowercase() }, { it.isDualOrWorkProfile }))
     }
 
-    private val SPOKEN_ALIASES: Map<String, List<String>> = mapOf(
+    internal val SPOKEN_ALIASES: Map<String, List<String>> = mapOf(
         "google pay" to listOf("gpay", "google pay"),
         "gpay" to listOf("gpay", "google pay"),
         "phone pay" to listOf("phonepe"),
@@ -117,6 +134,9 @@ object AppLauncher {
         "ff" to listOf("free fire max", "free fire"),
         "insta" to listOf("instagram"),
         "whats app" to listOf("whatsapp"),
+        "telegram" to listOf("telegram"),
+        "tg" to listOf("telegram"),
+        "tele" to listOf("telegram"),
         "snap chat" to listOf("snapchat"),
         "snap" to listOf("snapchat"),
         "fb" to listOf("facebook"),
@@ -129,6 +149,270 @@ object AppLauncher {
         "google play" to listOf("play store", "google play store", "google play"),
         "google play store" to listOf("play store", "google play store", "google play")
     )
+
+    /**
+     * Pure-JVM helper resolving spoken aliases (e.g. "tg" -> ["telegram"]).
+     */
+    fun resolveAliasCandidates(spokenName: String): List<String> {
+        val clean = spokenName.trim().lowercase(Locale.ROOT)
+        return SPOKEN_ALIASES[clean].orEmpty()
+    }
+
+    private fun encodeQueryParam(value: String): String {
+        return try {
+            URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+        } catch (_: Exception) {
+            value
+        }
+    }
+
+    /**
+     * Resolves mainstream messaging/social deep links ONLY (WhatsApp, Telegram, Instagram).
+     * Never hardcodes open-source or user-custom apps (those remain dynamically learned via memory).
+     */
+    fun resolveMainstreamDeepLink(
+        targetOrQuery: String,
+        message: String = "",
+        preferAppHint: String = ""
+    ): DeepLinkRoute? {
+        val raw = targetOrQuery.trim()
+        val lower = raw.lowercase(Locale.ROOT)
+        val hintLower = preferAppHint.trim().lowercase(Locale.ROOT)
+        val encodedMsg = message.trim().takeIf { it.isNotEmpty() }?.let(::encodeQueryParam)
+
+        // 1. Direct mainstream deep-link / web URLs
+        if (lower.startsWith("tg://")) {
+            val domain = Regex("""(?i)[?&]domain=([a-zA-Z0-9_]+)""").find(raw)?.groupValues?.getOrNull(1)
+            return DeepLinkRoute(
+                appKey = "telegram",
+                primaryUri = raw,
+                fallbackWebUrl = domain?.let { "https://t.me/$it" },
+                fallbackPackage = PKG_TELEGRAM,
+                description = "Open Telegram deep link"
+            )
+        }
+        val tMeMatch = Regex("""(?i)(?:https?://)?(?:www\.)?t\.me/([a-zA-Z0-9_]+)""").find(raw)
+        if (tMeMatch != null) {
+            val domain = tMeMatch.groupValues[1]
+            return DeepLinkRoute(
+                appKey = "telegram",
+                primaryUri = "tg://resolve?domain=$domain",
+                fallbackWebUrl = "https://t.me/$domain",
+                fallbackPackage = PKG_TELEGRAM,
+                description = "Open Telegram @$domain"
+            )
+        }
+        if (lower.startsWith("instagram://")) {
+            val user = Regex("""(?i)[?&]username=([a-zA-Z0-9._]+)""").find(raw)?.groupValues?.getOrNull(1)
+            val isInbox = lower.contains("direct-inbox") || lower.contains("direct/inbox")
+            return DeepLinkRoute(
+                appKey = "instagram",
+                primaryUri = raw,
+                fallbackWebUrl = when {
+                    user != null -> "https://instagram.com/$user"
+                    isInbox -> "https://instagram.com/direct/inbox/"
+                    else -> "https://instagram.com/"
+                },
+                fallbackPackage = PKG_INSTAGRAM,
+                description = "Open Instagram deep link"
+            )
+        }
+        val instaUrlMatch = Regex("""(?i)(?:https?://)?(?:www\.)?instagram\.com/([a-zA-Z0-9._/]+)""").find(raw)
+        if (instaUrlMatch != null) {
+            val path = instaUrlMatch.groupValues[1].trim('/')
+            return if (path.startsWith("direct", ignoreCase = true)) {
+                DeepLinkRoute(
+                    appKey = "instagram",
+                    primaryUri = "instagram://direct-inbox",
+                    fallbackWebUrl = "https://instagram.com/direct/inbox/",
+                    fallbackPackage = PKG_INSTAGRAM,
+                    description = "Open Instagram Direct Inbox"
+                )
+            } else {
+                val username = path.substringBefore('/').takeIf { it.isNotBlank() }
+                if (username != null && username.lowercase(Locale.ROOT) !in setOf("p", "reel", "reels", "stories", "explore")) {
+                    DeepLinkRoute(
+                        appKey = "instagram",
+                        primaryUri = "instagram://user?username=$username",
+                        fallbackWebUrl = "https://instagram.com/$username",
+                        fallbackPackage = PKG_INSTAGRAM,
+                        description = "Open Instagram @$username"
+                    )
+                } else {
+                    DeepLinkRoute(
+                        appKey = "instagram",
+                        primaryUri = "https://instagram.com/$path",
+                        fallbackWebUrl = "https://instagram.com/$path",
+                        fallbackPackage = PKG_INSTAGRAM,
+                        description = "Open Instagram link"
+                    )
+                }
+            }
+        }
+        val waUrlMatch = Regex("""(?i)(?:https?://)?wa\.me/(\d+)""").find(raw)
+        if (waUrlMatch != null) {
+            val digits = waUrlMatch.groupValues[1]
+            val fullUrl = if (raw.startsWith("http", ignoreCase = true)) raw else {
+                if (encodedMsg != null) "https://wa.me/$digits?text=$encodedMsg" else "https://wa.me/$digits"
+            }
+            return DeepLinkRoute(
+                appKey = "whatsapp",
+                primaryUri = fullUrl,
+                fallbackWebUrl = fullUrl,
+                fallbackPackage = PKG_WHATSAPP,
+                description = "Open WhatsApp chat $digits"
+            )
+        }
+        if (lower.startsWith("whatsapp://")) {
+            return DeepLinkRoute(
+                appKey = "whatsapp",
+                primaryUri = raw,
+                fallbackWebUrl = "https://wa.me/",
+                fallbackPackage = PKG_WHATSAPP,
+                description = "Open WhatsApp deep link"
+            )
+        }
+
+        // 2. Natural-language / structured hint routing for Telegram
+        val isTelegram = hintLower in setOf("telegram", "tg", "tele") ||
+            Regex("""(?i)\b(telegram|tg|tele)\b""").containsMatchIn(raw)
+        if (isTelegram) {
+            val handleMatch = Regex("""@([a-zA-Z0-9_]{3,})""").find(raw)
+            if (handleMatch != null) {
+                val domain = handleMatch.groupValues[1]
+                return DeepLinkRoute(
+                    appKey = "telegram",
+                    primaryUri = "tg://resolve?domain=$domain",
+                    fallbackWebUrl = "https://t.me/$domain",
+                    fallbackPackage = PKG_TELEGRAM,
+                    description = "Open Telegram chat @$domain"
+                )
+            }
+            val uri = if (encodedMsg != null) "tg://msg?text=$encodedMsg" else "tg://msg"
+            return DeepLinkRoute(
+                appKey = "telegram",
+                primaryUri = uri,
+                fallbackWebUrl = "https://t.me/",
+                fallbackPackage = PKG_TELEGRAM,
+                requiresContactSelection = true,
+                description = if (encodedMsg != null) {
+                    "Open Telegram chat picker with prefilled message"
+                } else {
+                    "Open Telegram chats"
+                }
+            )
+        }
+
+        // 3. Natural-language / structured hint routing for Instagram
+        val isInstagram = hintLower in setOf("instagram", "insta", "ig") ||
+            Regex("""(?i)\b(instagram|insta)\b""").containsMatchIn(raw)
+        if (isInstagram) {
+            val handleMatch = Regex("""@([a-zA-Z0-9._]{2,})""").find(raw)
+            if (handleMatch != null) {
+                val username = handleMatch.groupValues[1]
+                return DeepLinkRoute(
+                    appKey = "instagram",
+                    primaryUri = "instagram://user?username=$username",
+                    fallbackWebUrl = "https://instagram.com/$username",
+                    fallbackPackage = PKG_INSTAGRAM,
+                    description = "Open Instagram profile @$username"
+                )
+            }
+            val wantsDirect = lower.contains("dm") || lower.contains("direct") ||
+                lower.contains("inbox") || lower.contains("message") ||
+                lower.contains("msg") || lower.contains("chat") ||
+                lower.contains("bol de") || lower.contains("bhej") ||
+                !message.isBlank()
+            if (wantsDirect) {
+                return DeepLinkRoute(
+                    appKey = "instagram",
+                    primaryUri = "instagram://direct-inbox",
+                    fallbackWebUrl = "https://instagram.com/direct/inbox/",
+                    fallbackPackage = PKG_INSTAGRAM,
+                    requiresContactSelection = true,
+                    description = "Open Instagram Direct Inbox"
+                )
+            }
+            return null
+        }
+
+        // 4. WhatsApp numeric shortcut when explicitly hinted
+        if (hintLower in setOf("whatsapp", "wa")) {
+            val digits = raw.filter { it.isDigit() }
+            if (digits.length >= 10) {
+                val uri = if (encodedMsg != null) "https://wa.me/$digits?text=$encodedMsg" else "https://wa.me/$digits"
+                return DeepLinkRoute(
+                    appKey = "whatsapp",
+                    primaryUri = uri,
+                    fallbackWebUrl = uri,
+                    fallbackPackage = PKG_WHATSAPP,
+                    description = "Open WhatsApp chat $digits"
+                )
+            }
+        }
+
+        return null
+    }
+
+    /**
+     * Opens a validated deep-link URI safely, falling back to [fallbackPackage] launch intent
+     * and optionally [fallbackWebUrl] when the native app scheme is unavailable.
+     */
+    fun openDeepLink(
+        context: Context,
+        uri: String,
+        fallbackPackage: String? = null,
+        fallbackWebUrl: String? = null
+    ): Boolean {
+        val trimmed = uri.trim()
+        if (trimmed.isEmpty()) return false
+        val scheme = trimmed.substringBefore(":", "").lowercase(Locale.ROOT)
+        if (scheme !in ALLOWED_DEEP_LINK_SCHEMES) return false
+
+        val primaryIntent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (!fallbackPackage.isNullOrBlank() && scheme !in setOf("http", "https")) {
+                setPackage(fallbackPackage)
+            }
+        }
+        if (ActivityLauncherHelper.startActivitySafely(context, primaryIntent)) {
+            return true
+        }
+
+        // Retry without explicit package restriction in case of alternate/official clone package
+        if (!fallbackPackage.isNullOrBlank() && scheme !in setOf("http", "https")) {
+            val unrestrictedIntent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (ActivityLauncherHelper.startActivitySafely(context, unrestrictedIntent)) {
+                return true
+            }
+        }
+
+        // Fallback to launching the target package directly
+        if (!fallbackPackage.isNullOrBlank()) {
+            val launchIntent = context.packageManager.getLaunchIntentForPackage(fallbackPackage)
+            if (launchIntent != null) {
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                if (ActivityLauncherHelper.startActivitySafely(context, launchIntent)) {
+                    return true
+                }
+            }
+        }
+
+        // Final fallback to HTTPS web URL if provided
+        if (!fallbackWebUrl.isNullOrBlank() && fallbackWebUrl != trimmed) {
+            val webScheme = fallbackWebUrl.substringBefore(":", "").lowercase(Locale.ROOT)
+            if (webScheme == "https" || webScheme == "http") {
+                val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackWebUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                return ActivityLauncherHelper.startActivitySafely(context, webIntent)
+            }
+        }
+
+        return false
+    }
 
     /**
      * Finds matching launchable apps for a spoken query.

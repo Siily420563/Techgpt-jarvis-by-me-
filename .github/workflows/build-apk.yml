@@ -106,6 +106,13 @@ jobs:
           sed -i "s/versionCode = ${BASE_CODE}/versionCode = ${NEW_CODE}/" app/build.gradle.kts
           echo "Using monotonically increasing versionCode=${NEW_CODE} for overwrite update compatibility."
 
+      - name: Run unit tests
+        id: run_tests
+        env:
+          JAVA_TOOL_OPTIONS: -Djava.awt.headless=true
+        run: |
+          gradle :app:testDebugUnitTest --stacktrace --no-daemon
+
       - name: Build debug APK
         id: build_apk
         env:
@@ -246,6 +253,7 @@ jobs:
           echo "=== Release & Artifact Status Report ==="
           VERIFY_JAVA_OUTCOME="${{ steps.verify_java.outcome }}"
           SETUP_GRADLE_OUTCOME="${{ steps.setup_gradle.outcome }}"
+          RUN_TESTS_OUTCOME="${{ steps.run_tests.outcome }}"
           BUILD_OUTCOME="${{ steps.build_apk.outcome }}"
           VERIFY_APK_OUTCOME="${{ steps.verify_apk.outcome }}"
           PREPARE_OUTCOME="${{ steps.prepare_asset.outcome }}"
@@ -256,12 +264,13 @@ jobs:
 
           if [ "$PREPARE_OUTCOME" != "success" ]; then
             echo "Workflow stopped before APK publishing."
-            echo "Step outcomes -> verify_java: $VERIFY_JAVA_OUTCOME, setup_gradle: $SETUP_GRADLE_OUTCOME, build_apk: $BUILD_OUTCOME, verify_apk: $VERIFY_APK_OUTCOME, prepare_asset: $PREPARE_OUTCOME"
+            echo "Step outcomes -> verify_java: $VERIFY_JAVA_OUTCOME, setup_gradle: $SETUP_GRADLE_OUTCOME, run_tests: $RUN_TESTS_OUTCOME, build_apk: $BUILD_OUTCOME, verify_apk: $VERIFY_APK_OUTCOME, prepare_asset: $PREPARE_OUTCOME"
             {
               echo "## Debug APK Build Failed Before Packaging"
               echo ""
               echo "- **Verify Java:** \`$VERIFY_JAVA_OUTCOME\`"
               echo "- **Setup Gradle:** \`$SETUP_GRADLE_OUTCOME\`"
+              echo "- **Run Unit Tests:** \`$RUN_TESTS_OUTCOME\`"
               echo "- **Build Debug APK:** \`$BUILD_OUTCOME\`"
               echo "- **Verify APK:** \`$VERIFY_APK_OUTCOME\`"
               echo "- **Prepare Asset:** \`$PREPARE_OUTCOME\`"

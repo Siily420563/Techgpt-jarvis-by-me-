@@ -1,20 +1,52 @@
 package com.jarvis.assistant.agents.core
 
 /**
- * Strict Circuit Breaker & Step Limit Guard for Autonomous Multi-Step Execution.
+ * Strict Circuit Breaker & Adaptive Step Budget Guard for Autonomous Multi-Step Execution.
  *
  * Guarantees:
  *  - Per-step retry cap: Attempt 1 -> Max 1 Alternative Retry -> Hard Stop (TRIPPED).
- *  - Global step ceiling: Clamps AI-estimated max steps within [1, MAX_HARD_STEP_LIMIT] (12 max).
+ *  - Adaptive step budgets: SIMPLE (4), MEDIUM (10), COMPLEX (18) with hard safety ceiling (25).
+ *  - Anti-loop watchdog: 2 consecutive no-op steps trip the breaker immediately.
  *  - Full snapshot support for Voice Barge-In interruption and post-trip resumption.
  */
 class CircuitBreakerState(
-    requestedMaxSteps: Int = DEFAULT_MAX_STEPS
+    requestedMaxSteps: Int = DEFAULT_MAX_STEPS,
+    val complexity: TaskComplexity = TaskComplexity.MEDIUM
 ) {
+    enum class TaskComplexity(val stepBudget: Int) {
+        SIMPLE(4),
+        MEDIUM(10),
+        COMPLEX(18);
+
+        companion object {
+            fun fromString(raw: String?): TaskComplexity? {
+                return when (raw?.trim()?.uppercase()) {
+                    "SIMPLE", "LOW", "FAST" -> SIMPLE
+                    "MEDIUM", "MODERATE", "NORMAL" -> MEDIUM
+                    "COMPLEX", "HIGH", "MULTI_APP" -> COMPLEX
+                    else -> null
+                }
+            }
+
+            fun inferFromStepCount(stepCount: Int): TaskComplexity {
+                return when {
+                    stepCount <= SIMPLE.stepBudget -> SIMPLE
+                    stepCount <= MEDIUM.stepBudget -> MEDIUM
+                    else -> COMPLEX
+                }
+            }
+        }
+    }
+
     companion object {
-        const val DEFAULT_MAX_STEPS = 10
-        const val MAX_HARD_STEP_LIMIT = 12
+        const val SIMPLE_MAX_STEPS = 4
+        const val MEDIUM_MAX_STEPS = 10
+        const val COMPLEX_MAX_STEPS = 18
+        const val DEFAULT_MAX_STEPS = MEDIUM_MAX_STEPS
+        const val ABSOLUTE_MAX_STEP_CEILING = 25
+        const val MAX_HARD_STEP_LIMIT = ABSOLUTE_MAX_STEP_CEILING
         const val MAX_RETRIES_PER_STEP = 1 // Attempt 1 + 1 Retry = 2 attempts total
+        const val MAX_CONSECUTIVE_NO_OPS = 2
     }
 
     enum class Status {
@@ -30,7 +62,7 @@ class CircuitBreakerState(
         TRIPPED
     }
 
-    val maxStepsCap: Int = requestedMaxSteps.coerceIn(1, MAX_HARD_STEP_LIMIT)
+    val maxStepsCap: Int = requestedMaxSteps.coerceIn(1, ABSOLUTE_MAX_STEP_CEILING)
 
     @Volatile
     var status: Status = Status.CLOSED
@@ -46,6 +78,10 @@ class CircuitBreakerState(
 
     @Volatile
     var totalStepsExecuted: Int = 0
+        private set
+
+    @Volatile
+    var consecutiveNoOpSteps: Int = 0
         private set
 
     @Volatile
@@ -93,8 +129,9 @@ class CircuitBreakerState(
 
     fun recordStepSuccess(step: PlannedStep, summary: String) = synchronized(lock) {
         history.add("Step ${step.stepIndex + 1} OK: ${step.actionType} '${step.target}' -> $summary")
-        if (history.size > 12) history.removeAt(0)
+        if (history.size > 16) history.removeAt(0)
         attemptCountForCurrentStep = 0
+        consecutiveNoOpSteps = 0
         currentStepIndex = step.stepIndex + 1
         lastFailedStep = null
         trippedReason = ""
@@ -107,13 +144,26 @@ class CircuitBreakerState(
     fun recordStepFailureOrNoOp(
         step: PlannedStep,
         reason: String,
-        screenSummary: String = ""
+        screenSummary: String = "",
+        isNoOp: Boolean = false
     ): BreakerDecision = synchronized(lock) {
         if (screenSummary.isNotBlank()) {
             lastScreenSummary = screenSummary
         }
-        history.add("Step ${step.stepIndex + 1} FAIL(try=$attemptCountForCurrentStep): ${step.actionType} '${step.target}' -> $reason")
-        if (history.size > 12) history.removeAt(0)
+        val tag = if (isNoOp) "NOOP" else "FAIL"
+        history.add("Step ${step.stepIndex + 1} $tag(try=$attemptCountForCurrentStep): ${step.actionType} '${step.target}' -> $reason")
+        if (history.size > 16) history.removeAt(0)
+
+        if (isNoOp) {
+            consecutiveNoOpSteps++
+            if (consecutiveNoOpSteps >= MAX_CONSECUTIVE_NO_OPS) {
+                val watchdogMsg = "No UI state change detected across $consecutiveNoOpSteps consecutive steps: ${reason.ifBlank { "screen unchanged" }}"
+                tripLocked(watchdogMsg, step, screenSummary)
+                return BreakerDecision.TRIPPED
+            }
+        } else {
+            consecutiveNoOpSteps = 0
+        }
 
         // Allow at most 1 alternative retry if within global step budget
         if (attemptCountForCurrentStep <= MAX_RETRIES_PER_STEP && totalStepsExecuted < maxStepsCap) {
@@ -141,6 +191,7 @@ class CircuitBreakerState(
     }
 
     fun markCompleted() = synchronized(lock) {
+        consecutiveNoOpSteps = 0
         status = Status.COMPLETED
     }
 
@@ -153,6 +204,7 @@ class CircuitBreakerState(
             currentStepIndex = lastFailedStep!!.stepIndex + 1
         }
         attemptCountForCurrentStep = 0
+        consecutiveNoOpSteps = 0
         trippedReason = ""
         lastFailedStep = null
         status = Status.CLOSED
@@ -167,6 +219,6 @@ class CircuitBreakerState(
             "Step ${it.stepIndex + 1} ($label)"
         } ?: "Current step"
         val baseReason = trippedReason.ifBlank { "UI did not change after retry" }
-        "$stepDesc ruka hua hai: $baseReason. Batayein skip karoon, dobara try karoon, ya kuch aur karoon?"
+        "$stepDesc ruka hua hai: $baseReason. Batayein skip karoon, dobara try karoon, ya cancel karoon?"
     }
 }

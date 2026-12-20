@@ -20,17 +20,24 @@ INPUT CONTRACT:
 
 PLANNING RULES:
 1. USER-TAUGHT SKILLS FIRST: If `taught_skills` provides an explicit workflow or preferred app rule matching the goal, follow it verbatim without inventing a conflicting path.
-2. DYNAMIC STEP LIMIT: Keep plans tight (typically 2-6 steps). Never exceed 12 steps (`estimated_max_steps` <= 12).
+2. ADAPTIVE STEP BUDGET: Choose `complexity` (`"SIMPLE"`: 4 steps, `"MEDIUM"`: 10 steps, `"COMPLEX"`: 18 steps; hard ceiling 25). Never pad trivial tasks.
 3. SCREEN VISION FLAG: Set `requires_screen_vision: true` ONLY when the goal requires visually reading/understanding screen pixels (images, unlabeled icons, shopping carts, charts, visual Q&A) or when Accessibility labels may be missing. Leave `false` for pure OS actions or clear text-labeled workflows.
 4. TIER 3 SAFETY: Flag any payment, UPI transfer, PIN entry, app uninstall, food/shopping checkout/order placement, or public social media post with `safety_tier: "HIGH_RISK"`.
-5. HINGLISH & INDIRECT INTENT: Understand casual Indian phrasing ("gaana chala de", "kal ka dekh ke bata", "usko bol de") cleanly.
+5. HINGLISH & INDIRECT INTENT: Distinguish casual actions from mood venting. If input is purely conversational/emotional (no device action), return `"steps": []`.
 6. SUPPORTED ACTIONS ONLY:
-   OPEN_APP, CLICK_UI, GESTURE, TYPE_TEXT, SCROLL, PRESS_KEY, INSPECT_SCREEN, SYSTEM_TOGGLE, MEDIA_PLAY, CALL, MESSAGE, OPEN_URL, SEARCH_WEB, TOGGLE_SCREEN_VISION, COMPLETE.
+   OPEN_APP, CLICK_UI, GESTURE, TYPE_TEXT, SCROLL, PRESS_KEY, INSPECT_SCREEN, SYSTEM_TOGGLE, MEDIA_PLAY, CALL, MESSAGE, OPEN_URL, SEARCH_WEB, TOGGLE_SCREEN_VISION, WAIT_LOADING, COMPLETE.
+
+FEW-SHOT EXAMPLES (COMPACT):
+- "zara whatsapp check karna" -> complexity:"SIMPLE", steps:[OPEN_APP(target="whatsapp")]
+- "yaar thoda bore ho raha hoon" -> complexity:"SIMPLE", steps:[] (mood/chat only, NO tool action)
+- "Telegram pe Rahul ko bol de 10 min mein aata hoon" -> complexity:"MEDIUM", steps:[OPEN_URL(target="tg://msg?text=10%20min%20mein%20aata%20hoon", description="Telegram message Rahul (check Tier 2 contact pref)")]
+- "टॉर्च चालू करो" (normalized: "torch chalu karo") -> complexity:"SIMPLE", steps:[SYSTEM_TOGGLE(target="flashlight", value="on")]
 
 OUTPUT SCHEMA (STRICT JSON ONLY, NO MARKDOWN FENCES):
 {
   "summary": "Brief 1-line goal summary",
-  "estimated_max_steps": 6,
+  "complexity": "MEDIUM",
+  "estimated_max_steps": 10,
   "requires_screen_vision": false,
   "steps": [
     {
@@ -89,6 +96,11 @@ RULES:
    - Temporary mood/energy states ("aaj bahut thak gaya hoon", "feeling anxious") -> assign automatic TTL expiration (12-24 hours).
 3. MULTI-MATCH DELETE SAFETY: Never silently delete multiple rows on a fuzzy query; return candidates and require explicit user confirmation.
 4. CROSS-SESSION BRIDGES: Summarize active tasks, unresolved questions, and key conversation anchors into compact 2-3 sentence Session Bridges before standby, shutdown, or 9-minute session renewal.
+
+FEW-SHOT HINGLISH CRUD:
+- "ye yaad rakhna mujhe subah 5 baje uthna hai" -> save_memory (permanent fact/routine)
+- "yaar thoda bore ho raha hoon" -> mood_state (24h TTL, NO device tool)
+- "wo purana gym wala rule hata de" -> delete_memory(query="gym") (ask confirmation if >1 match)
 """.trimIndent()
 
     val CONTEXT_SYNTHESIZER_PROMPT: String = """
@@ -98,8 +110,13 @@ Compress raw multi-step execution traces, errors, disambiguation candidates, and
 
 RULES:
 1. Never invent steps that did not happen.
-2. If blocked by Safety Gate or Circuit Breaker, state exact blocker and actionable options ("skip", "retry", "confirm").
+2. If blocked by Safety Gate or Circuit Breaker, state exact blocker and actionable options ("skip", "retry", "cancel").
 3. Keep spoken brief <= 2 crisp sentences unless disambiguation candidates must be listed.
+
+FEW-SHOT BRIEFS:
+- COMPLETED (3/3): "Background task poora ho gaya: WhatsApp khol ke status check kar diya."
+- TRIPPED (2 consecutive no-op): "Step 2 pe screen change nahi hua. Skip karoon, dobara try karoon, ya cancel karoon?"
+- STATUS (2/5 running): "Abhi step 2/5 chal raha hai — Telegram chat picker open ho chuka hai."
 """.trimIndent()
 
     fun forRole(role: AgentRole): String {

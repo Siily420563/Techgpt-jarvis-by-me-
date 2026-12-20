@@ -14,6 +14,7 @@ import com.jarvis.assistant.automation.command.HinglishNormalizer
 import com.jarvis.assistant.automation.safety.ExecutionSafetyGate
 import com.jarvis.assistant.data.preferences.AppPreferences
 import com.jarvis.assistant.network.LiveModelDiscoveryClient
+import com.jarvis.assistant.util.AppLauncher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -93,6 +94,56 @@ class TaskPlannerAgent(
         }
 
         /**
+         * Resolves adaptive [CircuitBreakerState.TaskComplexity] and clamped step budget:
+         *  - Uses planner's explicit `complexity` field when present.
+         *  - Falls back locally based on step count / estimated steps (SIMPLE=4, MEDIUM=10, COMPLEX=18).
+         *  - Always enforces [1, ABSOLUTE_MAX_STEP_CEILING] (25).
+         */
+        fun resolveComplexityAndBudget(
+            rawComplexity: String?,
+            rawEstimatedSteps: Int?,
+            stepCount: Int
+        ): Pair<CircuitBreakerState.TaskComplexity, Int> {
+            val explicit = CircuitBreakerState.TaskComplexity.fromString(rawComplexity)
+            val inferred = explicit ?: CircuitBreakerState.TaskComplexity.inferFromStepCount(
+                maxOf(stepCount, rawEstimatedSteps ?: 0).coerceAtLeast(1)
+            )
+            val requested = rawEstimatedSteps?.takeIf { it > 0 } ?: inferred.stepBudget
+            val budget = maxOf(requested, stepCount.coerceAtLeast(1))
+                .coerceIn(1, CircuitBreakerState.ABSOLUTE_MAX_STEP_CEILING)
+            return inferred to budget
+        }
+
+        /**
+         * Builds a 0ms deep-link shortcut plan ONLY for mainstream apps (WhatsApp, Telegram, Instagram).
+         * Custom/open-source apps (e.g. Echo Music, TubeHaus) are NOT hardcoded and return null.
+         */
+        fun tryBuildMainstreamDeepLinkPlan(goal: String): TaskPlan? {
+            val clean = HinglishNormalizer.normalizeForCommand(goal)
+            if (clean.isBlank()) return null
+
+            val route = AppLauncher.resolveMainstreamDeepLink(clean) ?: return null
+            val steps = mutableListOf<PlannedStep>()
+            steps.add(
+                PlannedStep(
+                    stepIndex = 0,
+                    actionType = StepActionType.OPEN_URL,
+                    target = route.primaryUri,
+                    value = route.fallbackPackage.orEmpty(),
+                    description = route.description.ifBlank { "Open ${route.appKey} deep link" }
+                )
+            )
+            return TaskPlan(
+                goal = goal,
+                summary = route.description.ifBlank { "Open ${route.appKey} shortcut" },
+                estimatedMaxSteps = CircuitBreakerState.SIMPLE_MAX_STEPS,
+                complexity = CircuitBreakerState.TaskComplexity.SIMPLE,
+                requiresScreenVision = route.requiresContactSelection,
+                steps = steps
+            )
+        }
+
+        /**
          * Strips optional markdown code fences and parses a Deep Brain JSON plan into [TaskPlan].
          */
         fun parsePlanJson(
@@ -108,12 +159,17 @@ class TaskPlannerAgent(
             return try {
                 val root = JSONObject(cleaned)
                 val summary = root.optString("summary", goal).trim().ifBlank { goal }
-                val rawEstimated = root.optInt("estimated_max_steps", CircuitBreakerState.DEFAULT_MAX_STEPS)
+                val rawComplexity = root.optString("complexity", "").takeIf { it.isNotBlank() }
+                val rawEstimated = if (root.has("estimated_max_steps") && !root.isNull("estimated_max_steps")) {
+                    root.optInt("estimated_max_steps")
+                } else {
+                    null
+                }
                 val requiresVision = root.optBoolean("requires_screen_vision", false)
                 val stepsArr = root.optJSONArray("steps") ?: JSONArray()
 
                 val parsedSteps = mutableListOf<PlannedStep>()
-                val limit = minOf(stepsArr.length(), CircuitBreakerState.MAX_HARD_STEP_LIMIT)
+                val limit = minOf(stepsArr.length(), CircuitBreakerState.ABSOLUTE_MAX_STEP_CEILING)
                 for (i in 0 until limit) {
                     val obj = stepsArr.optJSONObject(i) ?: continue
                     val rawAction = obj.optString("action", "").trim()
@@ -151,14 +207,17 @@ class TaskPlannerAgent(
                     )
                 }
 
-                val clampedMax = rawEstimated
-                    .coerceAtLeast(parsedSteps.size.coerceAtLeast(1))
-                    .coerceIn(1, CircuitBreakerState.MAX_HARD_STEP_LIMIT)
+                val (complexity, clampedMax) = resolveComplexityAndBudget(
+                    rawComplexity = rawComplexity,
+                    rawEstimatedSteps = rawEstimated,
+                    stepCount = parsedSteps.size
+                )
 
                 TaskPlan(
                     goal = goal,
                     summary = summary,
                     estimatedMaxSteps = clampedMax,
+                    complexity = complexity,
                     requiresScreenVision = requiresVision || parsedSteps.any { it.requiresScreenVision },
                     usedTaughtSkill = usedTaughtSkill,
                     steps = parsedSteps
@@ -212,10 +271,16 @@ class TaskPlannerAgent(
 
                 val steps = parseToolSequenceLine(seqLine)
                 if (steps.isNotEmpty()) {
+                    val (skillComplexity, skillBudget) = resolveComplexityAndBudget(
+                        rawComplexity = null,
+                        rawEstimatedSteps = steps.size,
+                        stepCount = steps.size
+                    )
                     return TaskPlan(
                         goal = goal,
                         summary = "Following user-taught skill: $taskTitle",
-                        estimatedMaxSteps = steps.size.coerceIn(1, CircuitBreakerState.MAX_HARD_STEP_LIMIT),
+                        estimatedMaxSteps = skillBudget,
+                        complexity = skillComplexity,
                         requiresScreenVision = steps.any { it.actionType == StepActionType.CLICK_UI },
                         usedTaughtSkill = taskTitle,
                         steps = steps
@@ -229,7 +294,7 @@ class TaskPlannerAgent(
             val tokens = seqLine.split("->").map { it.trim() }.filter { it.isNotBlank() }
             val steps = mutableListOf<PlannedStep>()
             for (token in tokens) {
-                if (steps.size >= CircuitBreakerState.MAX_HARD_STEP_LIMIT) break
+                if (steps.size >= CircuitBreakerState.ABSOLUTE_MAX_STEP_CEILING) break
                 val idx = steps.size
                 when {
                     token.startsWith("open_app(", ignoreCase = true) -> {
@@ -342,10 +407,16 @@ class TaskPlannerAgent(
         taughtSkillsPrompt: String,
         currentScreenSummary: String
     ): TaskPlan = withContext(Dispatchers.IO) {
-        // 1. Check User-Taught Skills first (0ms replay)
+        // 1. Check User-Taught Skills first (0ms replay, highest priority)
         tryBuildPlanFromTaughtSkill(goal, taughtSkillsPrompt)?.let { skillPlan ->
             logI("Matched taught skill '${skillPlan.usedTaughtSkill}' (${skillPlan.steps.size} steps)")
             return@withContext skillPlan
+        }
+
+        // 2. Mainstream app deep-link shortcuts (WhatsApp, Telegram, Instagram only)
+        tryBuildMainstreamDeepLinkPlan(goal)?.let { deepLinkPlan ->
+            logI("Matched mainstream deep-link shortcut: ${deepLinkPlan.summary}")
+            return@withContext deepLinkPlan
         }
 
         val apiKey = apiKeyProvider().trim()

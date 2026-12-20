@@ -13,8 +13,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -59,7 +64,9 @@ class AgentOrchestrator(
     private val synthesizerDelegate: SynthesizerDelegate = DefaultDeterministicSynthesizer,
     private val commandFastPathExecutor: suspend (JarvisCommand, String) -> String = { cmd, _ ->
         "Fast-path command ready: ${cmd::class.simpleName}"
-    }
+    },
+    private val backgroundTaskScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private var backgroundTaskUpdateListener: (suspend (OrchestratorTaskResult) -> Unit)? = null
 ) {
     fun interface PlannerDelegate {
         suspend fun buildPlan(
@@ -107,6 +114,45 @@ class AgentOrchestrator(
 
     companion object {
         private const val TAG = "AgentOrchestrator"
+
+        private val STATUS_QUERY_PHRASES = listOf(
+            "kaam kahan tak pahuncha",
+            "kahan tak pahuncha",
+            "hua kya",
+            "kitna hua",
+            "task status",
+            "status batao",
+            "status kya hai",
+            "progress batao",
+            "task progress",
+            "kya chal raha hai"
+        )
+
+        private val CANCEL_TASK_PHRASES = listOf(
+            "ruk ja",
+            "ruko",
+            "band kar",
+            "band karo",
+            "roko",
+            "cancel",
+            "stop task",
+            "task stop",
+            "task band",
+            "task cancel",
+            "chhod do"
+        )
+
+        fun isStatusQueryIntent(rawText: String): Boolean {
+            val normalized = HinglishNormalizer.normalizeForCommand(rawText).lowercase(Locale.ROOT)
+            if (normalized.isBlank()) return false
+            return STATUS_QUERY_PHRASES.any { normalized.contains(it) }
+        }
+
+        fun isCancelTaskIntent(rawText: String): Boolean {
+            val normalized = HinglishNormalizer.normalizeForCommand(rawText).lowercase(Locale.ROOT)
+            if (normalized.isBlank()) return false
+            return CANCEL_TASK_PHRASES.any { normalized.contains(it) }
+        }
     }
 
     private object NoOpMemoryDelegate : MemoryDelegate {
@@ -165,6 +211,12 @@ class AgentOrchestrator(
     private var activeTaskJob: Job? = null
     private var activeSnapshot: PausedTaskPlanSnapshot? = null
     private var lastPausedOrTrippedSnapshot: PausedTaskPlanSnapshot? = null
+    private val _activeTaskStatus = MutableStateFlow(ActiveTaskStatus())
+    val activeTaskStatus: StateFlow<ActiveTaskStatus> = _activeTaskStatus.asStateFlow()
+
+    fun setBackgroundTaskUpdateListener(listener: (suspend (OrchestratorTaskResult) -> Unit)?) {
+        backgroundTaskUpdateListener = listener
+    }
 
     private fun logI(msg: String) {
         try { Log.i(TAG, msg) } catch (_: RuntimeException) {}
@@ -174,17 +226,234 @@ class AgentOrchestrator(
         try { Log.w(TAG, msg) } catch (_: RuntimeException) {}
     }
 
-    fun isTaskRunning(): Boolean = synchronized(lock) { activeTaskJob?.isActive == true }
+    fun isTaskRunning(): Boolean = synchronized(lock) {
+        activeTaskJob?.isActive == true || _activeTaskStatus.value.isActive
+    }
 
     fun hasPausedOrTrippedTask(): Boolean = synchronized(lock) { lastPausedOrTrippedSnapshot != null }
 
+    fun getActiveTaskStatusBrief(): String {
+        val status = _activeTaskStatus.value
+        return when (status.status) {
+            BackgroundTaskLifecycle.IDLE -> "Abhi koi background task nahi chal raha hai."
+            BackgroundTaskLifecycle.RUNNING -> {
+                val progress = if (status.totalSteps > 0) "step ${status.currentStep}/${status.totalSteps}" else "planning"
+                val detail = status.lastUpdate.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+                "Background task '${status.goal}' abhi $progress par hai$detail."
+            }
+            BackgroundTaskLifecycle.PAUSED -> "Task '${status.goal}' paused hai (${status.currentStep}/${status.totalSteps}). Resume ya cancel karne ko bol sakte ho."
+            BackgroundTaskLifecycle.TRIPPED -> "Task '${status.goal}' step ${status.currentStep}/${status.totalSteps} par ruka hua hai: ${status.lastUpdate}"
+            BackgroundTaskLifecycle.AWAITING_CONFIRMATION -> "Task '${status.goal}' aapki confirmation ka wait kar raha hai: ${status.lastUpdate}"
+            BackgroundTaskLifecycle.AWAITING_DISAMBIGUATION -> "Task '${status.goal}' ke liye option choose karna hai: ${status.lastUpdate}"
+            BackgroundTaskLifecycle.COMPLETED -> "Pichhla task '${status.goal}' complete ho gaya hai: ${status.lastUpdate}"
+            BackgroundTaskLifecycle.FAILED -> "Task '${status.goal}' complete nahi ho paya: ${status.lastUpdate}"
+            BackgroundTaskLifecycle.CANCELLED -> "Task '${status.goal}' cancel kar diya gaya tha."
+        }
+    }
+
+    private fun updateTaskStatus(
+        taskId: String = _activeTaskStatus.value.id,
+        goal: String = _activeTaskStatus.value.goal,
+        currentStep: Int = _activeTaskStatus.value.currentStep,
+        totalSteps: Int = _activeTaskStatus.value.totalSteps,
+        status: BackgroundTaskLifecycle,
+        lastUpdate: String
+    ) {
+        _activeTaskStatus.value = ActiveTaskStatus(
+            id = taskId,
+            goal = goal,
+            currentStep = currentStep,
+            totalSteps = totalSteps,
+            status = status,
+            lastUpdate = lastUpdate,
+            updatedAtMs = System.currentTimeMillis()
+        )
+    }
+
     /**
-     * Immediately interrupts any running multi-step worker execution on voice barge-in,
+     * Launches a multi-step goal inside the non-blocking [backgroundTaskScope] and returns
+     * an immediate STARTED response so Gemini Live audio never stalls.
+     * Enforces one active background task at a time.
+     */
+    fun startBackgroundGoal(
+        goal: String,
+        recentUserSpeech: String = "",
+        currentScreenSummary: String = ""
+    ): ToolExecutionResponse {
+        val cleanGoal = HinglishNormalizer.normalizeForCommand(goal)
+        if (cleanGoal.isBlank()) {
+            return ToolExecutionResponse(
+                success = false,
+                message = "No actionable goal provided."
+            )
+        }
+
+        val currentStatus = _activeTaskStatus.value
+        val existingRunning = synchronized(lock) { activeTaskJob?.isActive == true }
+        if (existingRunning || currentStatus.isActive) {
+            val activeGoal = currentStatus.goal.ifBlank { "current task" }
+            val progress = if (currentStatus.totalSteps > 0) " (${currentStatus.currentStep}/${currentStatus.totalSteps})" else ""
+            return ToolExecutionResponse(
+                success = false,
+                message = "Abhi '$activeGoal'$progress background mein chal raha hai. Pehle usko khatam hone dein ya 'ruk ja' bolkar cancel karein.",
+                payload = mapOf(
+                    "status" to "BUSY",
+                    "active_task_id" to currentStatus.id,
+                    "active_goal" to activeGoal,
+                    "current_step" to currentStatus.currentStep,
+                    "total_steps" to currentStatus.totalSteps
+                )
+            )
+        }
+
+        val gen = activeTaskGeneration.incrementAndGet()
+        val taskId = "bg_task_${System.currentTimeMillis()}_$gen"
+        updateTaskStatus(
+            taskId = taskId,
+            goal = goal.trim().ifBlank { cleanGoal },
+            currentStep = 0,
+            totalSteps = 0,
+            status = BackgroundTaskLifecycle.RUNNING,
+            lastUpdate = "Task plan ban raha hai..."
+        )
+
+        val job = backgroundTaskScope.launch {
+            try {
+                val result = executeGoal(
+                    goal = goal,
+                    recentUserSpeech = recentUserSpeech,
+                    currentScreenSummary = currentScreenSummary,
+                    trackedTaskId = taskId
+                )
+                if (activeTaskGeneration.get() == gen || result.status != TaskOutcomeStatus.PAUSED_FOR_BARGE_IN) {
+                    val lifecycle = when (result.status) {
+                        TaskOutcomeStatus.COMPLETED -> BackgroundTaskLifecycle.COMPLETED
+                        TaskOutcomeStatus.TRIPPED_CIRCUIT_BREAKER -> BackgroundTaskLifecycle.TRIPPED
+                        TaskOutcomeStatus.PAUSED_FOR_BARGE_IN -> BackgroundTaskLifecycle.PAUSED
+                        TaskOutcomeStatus.AWAITING_CONFIRMATION -> BackgroundTaskLifecycle.AWAITING_CONFIRMATION
+                        TaskOutcomeStatus.AWAITING_DISAMBIGUATION -> BackgroundTaskLifecycle.AWAITING_DISAMBIGUATION
+                        TaskOutcomeStatus.CANCELLED -> BackgroundTaskLifecycle.CANCELLED
+                        TaskOutcomeStatus.FAILED -> BackgroundTaskLifecycle.FAILED
+                    }
+                    updateTaskStatus(
+                        taskId = taskId,
+                        goal = result.goal,
+                        currentStep = result.completedSteps,
+                        totalSteps = result.totalSteps,
+                        status = lifecycle,
+                        lastUpdate = result.spokenBrief
+                    )
+                    if (result.status != TaskOutcomeStatus.CANCELLED) {
+                        backgroundTaskUpdateListener?.invoke(result)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                val cur = _activeTaskStatus.value
+                if (cur.id == taskId && cur.status == BackgroundTaskLifecycle.RUNNING) {
+                    updateTaskStatus(
+                        taskId = taskId,
+                        goal = goal,
+                        currentStep = cur.currentStep,
+                        totalSteps = cur.totalSteps,
+                        status = BackgroundTaskLifecycle.CANCELLED,
+                        lastUpdate = ce.message ?: "Task cancelled."
+                    )
+                }
+                throw ce
+            } catch (e: Exception) {
+                logW("Background task '$goal' failed unexpectedly: ${e.message}")
+                val failBrief = synthesizerDelegate.synthesize(
+                    goal = goal,
+                    status = TaskOutcomeStatus.FAILED,
+                    completedSteps = _activeTaskStatus.value.currentStep,
+                    totalSteps = _activeTaskStatus.value.totalSteps,
+                    rawDetail = e.message ?: "Unexpected error during task execution.",
+                    candidates = emptyList()
+                )
+                updateTaskStatus(
+                    taskId = taskId,
+                    goal = goal,
+                    currentStep = _activeTaskStatus.value.currentStep,
+                    totalSteps = _activeTaskStatus.value.totalSteps,
+                    status = BackgroundTaskLifecycle.FAILED,
+                    lastUpdate = failBrief
+                )
+                backgroundTaskUpdateListener?.invoke(
+                    OrchestratorTaskResult(
+                        success = false,
+                        status = TaskOutcomeStatus.FAILED,
+                        goal = goal,
+                        completedSteps = _activeTaskStatus.value.currentStep,
+                        totalSteps = _activeTaskStatus.value.totalSteps,
+                        message = failBrief,
+                        spokenBrief = failBrief
+                    )
+                )
+            } finally {
+                synchronized(lock) {
+                    if (activeTaskJob?.isActive != true) {
+                        activeTaskJob = null
+                    }
+                }
+            }
+        }
+
+        synchronized(lock) {
+            activeTaskJob = job
+        }
+
+        return ToolExecutionResponse(
+            success = true,
+            message = "Task background mein shuru kar diya hai: '${goal.trim().ifBlank { cleanGoal }}'. Aap baat jaari rakh sakte hain.",
+            payload = linkedMapOf(
+                "status" to "STARTED",
+                "task_id" to taskId,
+                "goal" to goal.trim().ifBlank { cleanGoal }
+            )
+        )
+    }
+
+    /**
+     * Explicitly cancels the active background task via [TaskContextStack] on user stop/cancel command.
+     */
+    suspend fun cancelActiveTask(reason: String = "User cancelled task"): Boolean {
+        val jobToCancel: Job?
+        val snapshotToSave: PausedTaskPlanSnapshot?
+        val statusBefore = _activeTaskStatus.value
+        synchronized(lock) {
+            activeTaskGeneration.incrementAndGet()
+            jobToCancel = activeTaskJob
+            activeTaskJob = null
+            snapshotToSave = activeSnapshot
+            activeSnapshot = null
+            lastPausedOrTrippedSnapshot = null
+        }
+        jobToCancel?.cancel(CancellationException(reason))
+        val hadTask = jobToCancel != null || snapshotToSave != null || statusBefore.isActive
+        if (hadTask) {
+            taskContextStack.pauseCurrentForTopicSwitch(reason)
+            updateTaskStatus(
+                taskId = statusBefore.id,
+                goal = snapshotToSave?.plan?.goal ?: statusBefore.goal,
+                currentStep = snapshotToSave?.nextStepIndex ?: statusBefore.currentStep,
+                totalSteps = snapshotToSave?.plan?.steps?.size ?: statusBefore.totalSteps,
+                status = BackgroundTaskLifecycle.CANCELLED,
+                lastUpdate = reason
+            )
+            autoVisionDelegate.turnOffAutoScreenVisionIfTemporary()
+            logI("Cancelled active task '${statusBefore.goal}': $reason")
+        }
+        return hadTask
+    }
+
+    /**
+     * Immediately interrupts any running multi-step worker execution on explicit pause/barge-in,
      * preserving step progress onto TaskContextStack for later resumption.
      */
     suspend fun interruptActiveTask(reason: String = "User spoke mid-task"): Boolean {
         val snapshotToSave: PausedTaskPlanSnapshot?
         val jobToCancel: Job?
+        val statusBefore = _activeTaskStatus.value
         synchronized(lock) {
             activeTaskGeneration.incrementAndGet()
             jobToCancel = activeTaskJob
@@ -198,6 +467,14 @@ class AgentOrchestrator(
         jobToCancel?.cancel(CancellationException(reason))
         if (snapshotToSave != null) {
             taskContextStack.pauseCurrentForTopicSwitch(reason)
+            updateTaskStatus(
+                taskId = statusBefore.id,
+                goal = snapshotToSave.plan.goal,
+                currentStep = snapshotToSave.nextStepIndex,
+                totalSteps = snapshotToSave.plan.steps.size,
+                status = BackgroundTaskLifecycle.PAUSED,
+                lastUpdate = reason
+            )
             autoVisionDelegate.turnOffAutoScreenVisionIfTemporary()
             logI("Interrupted autonomous task '${snapshotToSave.plan.goal}' at step ${snapshotToSave.nextStepIndex + 1}")
             return true
@@ -214,11 +491,12 @@ class AgentOrchestrator(
         // Tier 3 Safety check for UI/system destructive tool arguments
         val targetHint = (request.args["target_name"] ?: request.args["app_name"] ?: request.args["goal"] ?: "").toString()
         val descHint = (request.args["description"] ?: request.args["action"] ?: "").toString()
+        val normalizedUtterance = HinglishNormalizer.normalizeForCommand(request.userUtterance)
         if (cleanName == "click_ui_element" || cleanName == "perform_gesture" || cleanName == "open_app") {
             val (allowed, warning) = ExecutionSafetyGate.evaluateUiClickSafety(
                 targetName = targetHint,
                 description = descHint,
-                recentUserSpeech = request.userUtterance
+                recentUserSpeech = normalizedUtterance
             )
             if (!allowed) {
                 return ToolExecutionResponse(
@@ -231,22 +509,22 @@ class AgentOrchestrator(
 
         if (cleanName == "execute_autonomous_task") {
             val goal = request.args["goal"]?.toString()?.trim().orEmpty()
-            val taskRes = executeGoal(goal = goal, recentUserSpeech = request.userUtterance)
-            val payload = linkedMapOf<String, Any?>(
-                "status" to taskRes.status.name,
-                "completed_steps" to taskRes.completedSteps,
-                "total_steps" to taskRes.totalSteps,
-                "spoken_brief" to taskRes.spokenBrief,
-                "used_auto_vision" to taskRes.usedAutoVision
-            )
+            return startBackgroundGoal(goal = goal, recentUserSpeech = request.userUtterance)
+        }
+
+        if (cleanName == "get_task_status") {
+            val cur = _activeTaskStatus.value
             return ToolExecutionResponse(
-                success = taskRes.success,
-                message = taskRes.spokenBrief,
-                payload = payload,
-                requiresUserConfirmation = taskRes.requiresUserConfirmation,
-                requiresDisambiguation = taskRes.requiresDisambiguation,
-                candidates = taskRes.candidates,
-                currentStateSummary = taskRes.currentStateSummary
+                success = true,
+                message = getActiveTaskStatusBrief(),
+                payload = linkedMapOf(
+                    "task_id" to cur.id,
+                    "goal" to cur.goal,
+                    "current_step" to cur.currentStep,
+                    "total_steps" to cur.totalSteps,
+                    "status" to cur.status.name,
+                    "last_update" to cur.lastUpdate
+                )
             )
         }
 
@@ -310,7 +588,8 @@ class AgentOrchestrator(
     suspend fun executeGoal(
         goal: String,
         recentUserSpeech: String = "",
-        currentScreenSummary: String = ""
+        currentScreenSummary: String = "",
+        trackedTaskId: String = "task_${System.currentTimeMillis()}"
     ): OrchestratorTaskResult = withContext(Dispatchers.IO) {
         val cleanGoal = HinglishNormalizer.normalizeForCommand(goal)
         if (cleanGoal.isBlank()) {
@@ -408,12 +687,21 @@ class AgentOrchestrator(
             )
         }
 
-        val breaker = CircuitBreakerState(plan.estimatedMaxSteps)
+        val breaker = CircuitBreakerState(plan.estimatedMaxSteps, plan.complexity)
+        updateTaskStatus(
+            taskId = trackedTaskId,
+            goal = goal,
+            currentStep = 0,
+            totalSteps = plan.steps.size,
+            status = BackgroundTaskLifecycle.RUNNING,
+            lastUpdate = plan.summary.ifBlank { "Executing ${plan.steps.size} steps..." }
+        )
         return@withContext runPlanSteps(
             plan = plan,
             breaker = breaker,
             startIndex = 0,
-            recentUserSpeech = recentUserSpeech
+            recentUserSpeech = recentUserSpeech,
+            trackedTaskId = trackedTaskId
         )
     }
 
@@ -436,7 +724,8 @@ class AgentOrchestrator(
         plan: TaskPlan,
         breaker: CircuitBreakerState,
         startIndex: Int,
-        recentUserSpeech: String
+        recentUserSpeech: String,
+        trackedTaskId: String = "task_${System.currentTimeMillis()}"
     ): OrchestratorTaskResult {
         val callerContext = currentCoroutineContext()
         val myGeneration = activeTaskGeneration.incrementAndGet()
@@ -470,6 +759,14 @@ class AgentOrchestrator(
                 synchronized(lock) {
                     activeSnapshot = PausedTaskPlanSnapshot(plan, breaker, idx, turnedOnAutoVision)
                 }
+                updateTaskStatus(
+                    taskId = trackedTaskId,
+                    goal = plan.goal,
+                    currentStep = idx + 1,
+                    totalSteps = plan.steps.size,
+                    status = BackgroundTaskLifecycle.RUNNING,
+                    lastUpdate = step.description.ifBlank { "${step.actionType} ${step.target}".trim() }
+                )
 
                 // Tier 3 Safety Gate check before running any step
                 val stepTarget = step.target.ifBlank { step.value }
@@ -479,7 +776,7 @@ class AgentOrchestrator(
                     val (allowed, warning) = ExecutionSafetyGate.evaluateUiClickSafety(
                         targetName = stepTarget,
                         description = step.description,
-                        recentUserSpeech = recentUserSpeech
+                        recentUserSpeech = HinglishNormalizer.normalizeForCommand(recentUserSpeech)
                     )
                     if (!allowed) {
                         breaker.pauseForBargeIn("Safety Gate confirmation needed")
@@ -577,7 +874,8 @@ class AgentOrchestrator(
                 val decision = breaker.recordStepFailureOrNoOp(
                     step = step,
                     reason = attemptResult.message,
-                    screenSummary = attemptResult.screenStateSummary
+                    screenSummary = attemptResult.screenStateSummary,
+                    isNoOp = attemptResult.isNoOp
                 )
                 if (decision == CircuitBreakerState.BreakerDecision.ALLOW_RETRY && breaker.beginAttempt(step)) {
                     // Auto-turn on Screen Vision for Attempt 2 visual coordinate fallback if off
@@ -605,7 +903,8 @@ class AgentOrchestrator(
                         breaker.recordStepFailureOrNoOp(
                             step = step,
                             reason = attemptResult.message,
-                            screenSummary = attemptResult.screenStateSummary
+                            screenSummary = attemptResult.screenStateSummary,
+                            isNoOp = attemptResult.isNoOp
                         )
                     }
                 }

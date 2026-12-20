@@ -39,6 +39,7 @@ import org.vosk.android.RecognitionListener as VoskRecognitionListener
 import org.vosk.android.SpeechService
 import com.jarvis.assistant.audio.AudioPlayer
 import com.jarvis.assistant.audio.AudioRecorder
+import com.jarvis.assistant.automation.command.HinglishNormalizer
 import com.jarvis.assistant.data.model.ConversationState
 import com.jarvis.assistant.network.GeminiLiveWebSocket
 import com.jarvis.assistant.ui.home.MainActivity
@@ -46,9 +47,11 @@ import com.jarvis.assistant.util.PermissionHelper
 import com.jarvis.assistant.util.PromptGenerator
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -60,9 +63,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -454,11 +459,17 @@ class JarvisConversationService : Service() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val bridgeSaveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     private var autoVisionTurnedOnTemporarily = false
     @Volatile
-    private var lastBridgeSavedAtMs = 0L
+    private var lastNonShutdownBridgeSavedAtMs = 0L
+    private val shutdownBridgeSaved = AtomicBoolean(false)
+    @Volatile
+    private var inFlightShutdownBridge: Deferred<Unit>? = null
+    @Volatile
+    private var lastStatusAnnouncedAtMs = 0L
 
     private val agentOrchestrator: AgentOrchestrator by lazy { buildAgentOrchestrator() }
 
@@ -491,7 +502,14 @@ class JarvisConversationService : Service() {
                     is AppLauncher.OpenAppResult.Failure -> false to "Failed to open $appName."
                 }
             },
-            openUrlExecutor = { url -> app.phoneControlManager.openUrl(url) },
+            openUrlExecutor = { url ->
+                val deepLink = AppLauncher.resolveMainstreamDeepLink(url)
+                if (deepLink != null && AppLauncher.openDeepLink(this, deepLink.primaryUri, deepLink.fallbackPackage, deepLink.fallbackWebUrl)) {
+                    "Opened ${deepLink.description}."
+                } else {
+                    app.phoneControlManager.openUrl(url)
+                }
+            },
             searchWebExecutor = { q -> app.phoneControlManager.searchWeb(q) },
             toggleScreenVisionExecutor = { enabled -> requestAutoScreenVision(enabled) },
             systemToolFallback = { step -> systemToolAgent.executePlannedSystemStep(step) }
@@ -544,7 +562,11 @@ class JarvisConversationService : Service() {
             memoryDelegate = memoryAgent,
             autoVisionDelegate = autoVisionDelegate,
             synthesizerDelegate = synthesizerAgent,
-            commandFastPathExecutor = { cmd, _ -> app.commandExecutor.execute(cmd) }
+            commandFastPathExecutor = { cmd, _ -> app.commandExecutor.execute(cmd) },
+            backgroundTaskUpdateListener = { result ->
+                // Reuse existing pendingProactivePrompt queue via announce() so active speech isn't cut off mid-sentence
+                announce(result.spokenBrief)
+            }
         )
     }
 
@@ -1076,11 +1098,6 @@ class JarvisConversationService : Service() {
                             isTurnCompletedByServer = false
                             suppressAudioUntilTurnComplete = false
                             val trimmed = textChunk.trim()
-                            if (trimmed.isNotEmpty() && agentOrchestrator.isTaskRunning()) {
-                                serviceScope.launch(Dispatchers.IO) {
-                                    agentOrchestrator.interruptActiveTask("User spoke: $trimmed")
-                                }
-                            }
                             val fullUserText = if (trimmed.isNotEmpty()) {
                                 // User responded during the 10s post-notification window -> keep session active!
                                 isPostNotificationWindow = false
@@ -1094,11 +1111,31 @@ class JarvisConversationService : Service() {
                             } else {
                                 getUserTranscriptSnapshot()
                             }
-                            val userText = fullUserText.lowercase(Locale.ROOT)
+                            // Normalize ONLY for local command/safety/intent checks; preserve raw fullUserText for UI, LLM, & memory
+                            val normalizedUserText = HinglishNormalizer.normalizeForCommand(fullUserText).lowercase(Locale.ROOT)
+
+                            // Concurrent background task control: ONLY explicit stop/cancel words interrupt the task;
+                            // regular conversation continues naturally! Status queries read ActiveTaskStatus instantly.
+                            if (agentOrchestrator.isTaskRunning()) {
+                                if (AgentOrchestrator.isCancelTaskIntent(normalizedUserText)) {
+                                    serviceScope.launch(Dispatchers.IO) {
+                                        val cancelled = agentOrchestrator.cancelActiveTask("User said: $trimmed")
+                                        if (cancelled) {
+                                            announce("Background task cancel kar diya hai.")
+                                        }
+                                    }
+                                } else if (AgentOrchestrator.isStatusQueryIntent(normalizedUserText)) {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastStatusAnnouncedAtMs > 2500L) {
+                                        lastStatusAnnouncedAtMs = now
+                                        announce(agentOrchestrator.getActiveTaskStatusBrief())
+                                    }
+                                }
+                            }
 
                             // Only consume verbal confirmation when a payment/risk confirmation is actually pending
                             if (com.jarvis.assistant.automation.safety.ExecutionSafetyGate.hasPendingConfirmation()) {
-                                com.jarvis.assistant.automation.safety.ExecutionSafetyGate.consumeMatchingConfirmation(userText)
+                                com.jarvis.assistant.automation.safety.ExecutionSafetyGate.consumeMatchingConfirmation(normalizedUserText)
                             }
 
                             // Priority 1: Immediate Incoming Call Voice Command Execution while phone is ringing
@@ -1109,7 +1146,7 @@ class JarvisConversationService : Service() {
                                 (app.callManager.hasRingingCall() || app.callManager.hasPendingRejectChannelChoice())
                             ) {
                                 val parsedCallCmd = com.jarvis.assistant.automation.command.CommandParser.parse(
-                                    input = userText,
+                                    input = normalizedUserText,
                                     hasIncomingCall = app.callManager.hasRingingCall(),
                                     isAwaitingCallRejectChannel = app.callManager.hasPendingRejectChannelChoice()
                                 ).command
@@ -1117,20 +1154,20 @@ class JarvisConversationService : Service() {
                                     parsedCallCmd is com.jarvis.assistant.automation.command.JarvisCommand.ConfirmCallRejectChannel
                                 ) {
                                     Log.i("JarvisService", "Immediate ringing call command detected in user speech: $parsedCallCmd")
-                                    executeDetectedCommand(parsedCallCmd, userText)
+                                    executeDetectedCommand(parsedCallCmd, fullUserText)
                                     return
                                 }
                             }
 
-                            if (isExplicitHomeScreenCommand(userText)) {
+                            if (isExplicitHomeScreenCommand(normalizedUserText)) {
                                 val now = System.currentTimeMillis()
                                 if (now - lastHomeScreenCommandTime > 3000L) {
                                     lastHomeScreenCommandTime = now
-                                    Log.i("JarvisService", "Detected explicit Home Screen command in user speech: '$userText' (keeping Jarvis active)")
+                                    Log.i("JarvisService", "Detected explicit Home Screen command in user speech: '$normalizedUserText' (keeping Jarvis active)")
                                     app.phoneControlManager.goToHomeScreen()
                                 }
-                            } else if (isExplicitStandbyCommand(userText)) {
-                                Log.i("JarvisService", "Detected explicit background / standby command in user speech: '$userText'")
+                            } else if (isExplicitStandbyCommand(normalizedUserText)) {
+                                Log.i("JarvisService", "Detected explicit background / standby command in user speech: '$normalizedUserText'")
                                 minimizeToHomeScreen()
                                 enterStandby(announce = true)
                                 return
@@ -1461,12 +1498,8 @@ class JarvisConversationService : Service() {
                 if (consecutiveVoicedFrames >= requiredFrames) {
                     isPostNotificationWindow = false
                     cancelPostNotificationStandbyTimer()
-                    if (agentOrchestrator.isTaskRunning()) {
-                        audioPlayer?.flush()
-                        serviceScope.launch(Dispatchers.IO) {
-                            agentOrchestrator.interruptActiveTask("User spoke mid-task")
-                        }
-                    }
+                    // Do NOT cancel running background tasks on casual voice activity;
+                    // explicit stop/cancel phrases are handled in onUserTextReceived().
                     if (!hasSpeechInCurrentUtterance) {
                         utteranceStartTimeMs = now
                         clearTurnTranscripts()
@@ -1559,18 +1592,19 @@ class JarvisConversationService : Service() {
 
     private fun checkAndExecuteCommand(userSpeech: String) {
         if (hasExecutedCommandInCurrentTurn) return
-        val cleanSpeech = userSpeech.trim()
-        if (cleanSpeech.isBlank() || cleanSpeech == lastHandledCommandText) return
+        val rawSpeech = userSpeech.trim()
+        val normalizedSpeech = HinglishNormalizer.normalizeForCommand(rawSpeech)
+        if (normalizedSpeech.isBlank() || normalizedSpeech == lastHandledCommandText) return
 
-        Log.d("JarvisService", "checkAndExecuteCommand: '$cleanSpeech'")
+        Log.d("JarvisService", "checkAndExecuteCommand: raw='$rawSpeech' normalized='$normalizedSpeech'")
 
         val app = application as? JarvisApp ?: return
 
         // --- Teach Mode (Voice + Touch Demonstration) Priority Handling ---
         val learningMgr = app.taskLearningManager
         if (learningMgr.isTeaching.value) {
-            if (learningMgr.isStopAndSaveTeachingPhrase(cleanSpeech)) {
-                lastHandledCommandText = cleanSpeech
+            if (learningMgr.isStopAndSaveTeachingPhrase(normalizedSpeech)) {
+                lastHandledCommandText = normalizedSpeech
                 hasExecutedCommandInCurrentTurn = true
                 serviceScope.launch(Dispatchers.IO) {
                     val (_, msg) = learningMgr.finishTeachingAndSave()
@@ -1578,21 +1612,20 @@ class JarvisConversationService : Service() {
                 }
                 return
             }
-            if (learningMgr.isCancelTeachingPhrase(cleanSpeech)) {
-                lastHandledCommandText = cleanSpeech
+            if (learningMgr.isCancelTeachingPhrase(normalizedSpeech)) {
+                lastHandledCommandText = normalizedSpeech
                 hasExecutedCommandInCurrentTurn = true
                 val msg = learningMgr.cancelTeaching()
                 announce(msg)
                 return
             }
-            // While Teach Mode is active, any other user speech is recorded as a Voice Explanation
-            // paired with the user's touch actions! Do NOT execute normal commands during demonstration.
-            learningMgr.onUserSpeechDuringTeaching(cleanSpeech)
+            // While Teach Mode is active, preserve raw user speech as the Voice Explanation
+            learningMgr.onUserSpeechDuringTeaching(rawSpeech)
             return
-        } else if (learningMgr.isStartTeachingPhrase(cleanSpeech)) {
-            lastHandledCommandText = cleanSpeech
+        } else if (learningMgr.isStartTeachingPhrase(normalizedSpeech)) {
+            lastHandledCommandText = normalizedSpeech
             hasExecutedCommandInCurrentTurn = true
-            val taskName = learningMgr.extractTaskNameFromStartPhrase(cleanSpeech)
+            val taskName = learningMgr.extractTaskNameFromStartPhrase(rawSpeech)
             val msg = learningMgr.startTeaching(taskName)
             announce(msg)
             return
@@ -1606,7 +1639,7 @@ class JarvisConversationService : Service() {
         val isAwaitingRejectChannel = app.callManager.hasPendingRejectChannelChoice()
 
         val parsed = com.jarvis.assistant.automation.command.CommandParser.parse(
-            input = cleanSpeech,
+            input = normalizedSpeech,
             isAwaitingConfirmation = isAwaitingConfirm,
             isAwaitingDisambiguation = isAwaitingDisambig,
             hasIncomingCall = hasIncomingCall,
@@ -1618,12 +1651,12 @@ class JarvisConversationService : Service() {
         // A generic pending confirmation (e.g. an unclear "play X" request) takes
         // priority over a WhatsApp draft confirmation if somehow both are pending.
         if (cmd is com.jarvis.assistant.automation.command.JarvisCommand.ConfirmAction && pendingGenericCommand != null) {
-            lastHandledCommandText = cleanSpeech
+            lastHandledCommandText = normalizedSpeech
             val genericCmd = pendingGenericCommand
             pendingGenericCommand = null
             if (cmd.confirmed && genericCmd != null) {
                 Log.i("JarvisService", "User confirmed pending command: $genericCmd")
-                executeDetectedCommand(genericCmd, cleanSpeech)
+                executeDetectedCommand(genericCmd, rawSpeech)
             } else {
                 Log.i("JarvisService", "User cancelled pending command: $genericCmd")
                 announce("Okay, I won't do that.")
@@ -1638,16 +1671,16 @@ class JarvisConversationService : Service() {
             if (cmd is com.jarvis.assistant.automation.command.JarvisCommand.PlayYouTube &&
                 com.jarvis.assistant.automation.command.CommandParser.isAmbiguousPlayQuery(cmd.query)
             ) {
-                lastHandledCommandText = cleanSpeech
+                lastHandledCommandText = normalizedSpeech
                 pendingGenericCommand = cmd
                 Log.i("JarvisService", "Ambiguous YouTube query '${cmd.query}', asking for confirmation before playing")
                 announce("Did you want me to play \"${cmd.query}\" on YouTube? Say yes to confirm, or tell me the name again.")
                 return
             }
 
-            lastHandledCommandText = cleanSpeech
+            lastHandledCommandText = normalizedSpeech
             Log.i("JarvisService", "USER TEXT → Detected command [${parsed.matchedPattern}] confidence=${parsed.confidence}: $cmd")
-            executeDetectedCommand(cmd, cleanSpeech)
+            executeDetectedCommand(cmd, rawSpeech)
         } else {
             Log.d("JarvisService", "No command match from user text (confidence=${parsed.confidence})")
         }
@@ -2077,9 +2110,7 @@ class JarvisConversationService : Service() {
 
     private fun fullStop() {
         stopActiveConversation()
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            saveSessionBridgeSnapshot(SessionBridgeManager.TRIGGER_SHUTDOWN)
-        }
+        startShutdownSessionBridgeAsync()
         com.jarvis.assistant.vision.ScreenCaptureManager.getInstance().stopCapture()
         exitStandbyListening()
         _isStandby.value = false
@@ -2126,9 +2157,7 @@ class JarvisConversationService : Service() {
 
     override fun onDestroy() {
         stopActiveConversation()
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            saveSessionBridgeSnapshot(SessionBridgeManager.TRIGGER_SHUTDOWN)
-        }
+        flushShutdownSessionBridgeBlocking(timeoutMs = 1500L)
         com.jarvis.assistant.vision.ScreenCaptureManager.getInstance().stopCapture()
         exitStandbyListening()
         try {
@@ -2136,15 +2165,52 @@ class JarvisConversationService : Service() {
         } catch (_: Exception) {}
         voskSpeechService = null
         releaseWakeLock()
+        bridgeSaveScope.cancel()
         serviceScope.cancel()
         if (activeInstance === this) activeInstance = null
         super.onDestroy()
     }
 
+    private fun startShutdownSessionBridgeAsync() {
+        if (shutdownBridgeSaved.compareAndSet(false, true)) {
+            inFlightShutdownBridge = bridgeSaveScope.async {
+                persistSessionBridge(SessionBridgeManager.TRIGGER_SHUTDOWN)
+            }
+        }
+    }
+
+    private fun flushShutdownSessionBridgeBlocking(timeoutMs: Long) {
+        val pending = inFlightShutdownBridge
+        if (pending != null) {
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(timeoutMs) {
+                    pending.await()
+                }
+            }
+            return
+        }
+        if (shutdownBridgeSaved.compareAndSet(false, true)) {
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(timeoutMs) {
+                    persistSessionBridge(SessionBridgeManager.TRIGGER_SHUTDOWN)
+                }
+            }
+        }
+    }
+
     private suspend fun saveSessionBridgeSnapshot(trigger: String) {
+        if (trigger == SessionBridgeManager.TRIGGER_SHUTDOWN) {
+            if (!shutdownBridgeSaved.compareAndSet(false, true)) return
+            persistSessionBridge(trigger)
+            return
+        }
         val now = System.currentTimeMillis()
-        if (now - lastBridgeSavedAtMs < 3_000L) return
-        lastBridgeSavedAtMs = now
+        if (now - lastNonShutdownBridgeSavedAtMs < 3_000L) return
+        lastNonShutdownBridgeSavedAtMs = now
+        persistSessionBridge(trigger)
+    }
+
+    private suspend fun persistSessionBridge(trigger: String) {
         val app = application as? JarvisApp ?: return
         try {
             val turns = app.chatRepository.turns.value.takeLast(8)

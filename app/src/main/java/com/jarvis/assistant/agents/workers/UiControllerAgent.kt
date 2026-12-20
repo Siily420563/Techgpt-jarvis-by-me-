@@ -13,6 +13,7 @@ import com.jarvis.assistant.background.JarvisConversationService
 import com.jarvis.assistant.network.LiveModelDiscoveryClient
 import com.jarvis.assistant.util.AppLauncher
 import com.jarvis.assistant.vision.ScreenCaptureManager
+import com.jarvis.assistant.vision.TaskActionResult
 import com.jarvis.assistant.vision.VisualTaskOrchestrator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -45,7 +46,25 @@ class UiControllerAgent(
     private val searchWebExecutor: (String) -> String,
     private val toggleScreenVisionExecutor: (Boolean) -> Boolean,
     private val systemToolFallback: suspend (PlannedStep) -> StepExecutionResult,
-    private val httpClient: OkHttpClient = defaultClient()
+    private val httpClient: OkHttpClient = defaultClient(),
+    private val inspectScreenProvider: suspend (Boolean) -> String = { waitForContent ->
+        visualOrchestrator.inspectScreen(waitForContent = waitForContent)
+    },
+    private val isLoadingProvider: () -> Boolean = {
+        visualOrchestrator.isCurrentlyLoading()
+    },
+    private val delayProvider: suspend (Long) -> Unit = { ms -> delay(ms) },
+    private val clickExecutor: suspend (String, String, Boolean, Boolean) -> TaskActionResult = { target, desc, isToggle, longPress ->
+        visualOrchestrator.handleClick(
+            targetName = target,
+            description = desc,
+            isToggle = isToggle,
+            longPress = longPress
+        )
+    },
+    private val snapshotJpegProvider: () -> ByteArray? = {
+        screenCaptureManager.captureSnapshotJpeg(75)
+    }
 ) : AgentOrchestrator.UiStepDelegate {
 
     data class VisualCoordinateMatch(
@@ -70,6 +89,32 @@ class UiControllerAgent(
             .writeTimeout(10, TimeUnit.SECONDS)
             .build()
 
+        const val DEFAULT_MAX_WAIT_MS = 3800L
+        const val DEFAULT_POLL_INTERVAL_MS = 350L
+
+        private val LOADING_SUMMARY_HINTS = listOf(
+            "loading", "please wait", "fetching", "connecting", "progressbar", "spinner"
+        )
+
+        /**
+         * Determines whether a screen summary shows loaded UI content with no active loading state.
+         */
+        fun isScreenSummaryStabilized(summary: String, activeSpinner: Boolean = false): Boolean {
+            if (activeSpinner) return false
+            val trimmed = summary.trim()
+            if (trimmed.isEmpty()) return false
+            if (trimmed.startsWith("Screen context unavailable", ignoreCase = true)) return false
+            val lower = trimmed.lowercase(Locale.ROOT)
+            if (LOADING_SUMMARY_HINTS.any { lower.contains(it) }) return false
+            // Must have meaningful visible content (not just an empty "Visible Elements:" header)
+            val afterHeader = if (trimmed.contains("Visible Elements:", ignoreCase = true)) {
+                trimmed.substringAfter("Visible Elements:").trim()
+            } else {
+                trimmed
+            }
+            return afterHeader.isNotBlank()
+        }
+
         fun fromApp(app: JarvisApp): UiControllerAgent {
             return UiControllerAgent(
                 visualOrchestrator = VisualTaskOrchestrator.getInstance(),
@@ -78,17 +123,30 @@ class UiControllerAgent(
                 customGatewayUrlProvider = { app.preferences.customGatewayUrl.trim() },
                 visionModelsProvider = { app.preferences.getDiscoveredDeepBrainModels() },
                 openAppExecutor = { appName ->
-                    when (val openRes = AppLauncher.openAppResult(app, appName, null)) {
-                        is AppLauncher.OpenAppResult.Success -> true to "Opened ${openRes.app.label}."
-                        is AppLauncher.OpenAppResult.MultipleFound -> {
-                            val names = openRes.matches.mapIndexed { idx, info -> "${idx + 1}. ${info.label}" }.joinToString(", ")
-                            false to "Multiple apps found for '$appName': $names"
+                    val deepLink = AppLauncher.resolveMainstreamDeepLink(appName)
+                    if (deepLink != null && (appName.contains("://") || appName.contains("t.me/", ignoreCase = true) || appName.contains("instagram.com/", ignoreCase = true) || appName.contains("wa.me/", ignoreCase = true))) {
+                        val launched = AppLauncher.openDeepLink(app, deepLink.primaryUri, deepLink.fallbackPackage, deepLink.fallbackWebUrl)
+                        launched to if (launched) "${deepLink.description}." else "Failed to open deep link for $appName."
+                    } else {
+                        when (val openRes = AppLauncher.openAppResult(app, appName, null)) {
+                            is AppLauncher.OpenAppResult.Success -> true to "Opened ${openRes.app.label}."
+                            is AppLauncher.OpenAppResult.MultipleFound -> {
+                                val names = openRes.matches.mapIndexed { idx, info -> "${idx + 1}. ${info.label}" }.joinToString(", ")
+                                false to "Multiple apps found for '$appName': $names"
+                            }
+                            is AppLauncher.OpenAppResult.NotFound -> false to "App '${openRes.appName}' was not found on this device."
+                            is AppLauncher.OpenAppResult.Failure -> false to "Failed to open $appName."
                         }
-                        is AppLauncher.OpenAppResult.NotFound -> false to "App '${openRes.appName}' was not found on this device."
-                        is AppLauncher.OpenAppResult.Failure -> false to "Failed to open $appName."
                     }
                 },
-                openUrlExecutor = { url -> app.phoneControlManager.openUrl(url) },
+                openUrlExecutor = { url ->
+                    val deepLink = AppLauncher.resolveMainstreamDeepLink(url)
+                    if (deepLink != null && AppLauncher.openDeepLink(app, deepLink.primaryUri, deepLink.fallbackPackage, deepLink.fallbackWebUrl)) {
+                        "Opened ${deepLink.description}."
+                    } else {
+                        app.phoneControlManager.openUrl(url)
+                    }
+                },
                 searchWebExecutor = { q -> app.phoneControlManager.searchWeb(q) },
                 toggleScreenVisionExecutor = { enabled -> JarvisConversationService.requestAutoScreenVision(enabled) },
                 systemToolFallback = { step ->
@@ -139,13 +197,45 @@ class UiControllerAgent(
         }
     }
 
+    /**
+     * Adaptive UI stabilization wait: polls screen state every [pollIntervalMs] and exits early
+     * as soon as visible content is loaded with no active progress/loading indicator.
+     * Patient up to [maxWaitMs] (~3.8s) on slow screens.
+     */
+    suspend fun waitForUiStabilization(
+        maxWaitMs: Long = DEFAULT_MAX_WAIT_MS,
+        pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS
+    ): String {
+        val safeMax = maxWaitMs.coerceAtLeast(0L)
+        val safeInterval = pollIntervalMs.coerceAtLeast(1L)
+        var elapsed = 0L
+        var latestSummary = inspectScreenProvider(false)
+
+        while (true) {
+            val loading = try {
+                isLoadingProvider()
+            } catch (_: Exception) {
+                false
+            }
+            if (isScreenSummaryStabilized(latestSummary, activeSpinner = loading)) {
+                return latestSummary
+            }
+            if (elapsed >= safeMax) {
+                return latestSummary
+            }
+            val sleepMs = minOf(safeInterval, safeMax - elapsed)
+            delayProvider(sleepMs)
+            elapsed += sleepMs
+            latestSummary = inspectScreenProvider(false)
+        }
+    }
+
     override suspend fun executeStep(step: PlannedStep, attemptNumber: Int): StepExecutionResult = withContext(Dispatchers.IO) {
         when (step.actionType) {
             StepActionType.OPEN_APP -> {
                 val appTarget = step.target.ifBlank { step.value }
                 val (ok, msg) = openAppExecutor(appTarget)
-                if (ok) delay(750)
-                val summary = if (ok) visualOrchestrator.inspectScreen(waitForContent = true) else ""
+                val summary = if (ok) waitForUiStabilization() else ""
                 StepExecutionResult(
                     stepIndex = step.stepIndex,
                     success = ok,
@@ -216,10 +306,18 @@ class UiControllerAgent(
                 )
             }
 
-            StepActionType.INSPECT_SCREEN,
+            StepActionType.INSPECT_SCREEN -> {
+                val summary = inspectScreenProvider(true)
+                StepExecutionResult(
+                    stepIndex = step.stepIndex,
+                    success = !summary.startsWith("Screen context unavailable", ignoreCase = true),
+                    message = summary,
+                    screenStateSummary = summary
+                )
+            }
+
             StepActionType.WAIT_LOADING -> {
-                if (step.actionType == StepActionType.WAIT_LOADING) delay(1200)
-                val summary = visualOrchestrator.inspectScreen(waitForContent = true)
+                val summary = waitForUiStabilization()
                 StepExecutionResult(
                     stepIndex = step.stepIndex,
                     success = !summary.startsWith("Screen context unavailable", ignoreCase = true),
@@ -282,12 +380,7 @@ class UiControllerAgent(
             step.description.contains("toggle", ignoreCase = true)
 
         if (attemptNumber <= 1) {
-            val res = visualOrchestrator.handleClick(
-                targetName = target,
-                description = step.description,
-                isToggle = isToggle,
-                longPress = step.longPress
-            )
+            val res = clickExecutor(target, step.description, isToggle, step.longPress)
             return StepExecutionResult(
                 stepIndex = step.stepIndex,
                 success = res.success,
@@ -301,7 +394,7 @@ class UiControllerAgent(
         }
 
         // Attempt 2: Try Gemini Vision visual coordinate recovery if Screen Vision JPEG is available
-        val jpegBytes = screenCaptureManager.captureSnapshotJpeg(75)
+        val jpegBytes = snapshotJpegProvider()
         val apiKey = apiKeyProvider().trim()
         if (jpegBytes != null && apiKey.isNotBlank()) {
             val match = locateTargetViaVision(
@@ -341,13 +434,9 @@ class UiControllerAgent(
             }
         }
 
-        // Final fallback: re-try Accessibility grounding once after loading wait
-        val retryRes = visualOrchestrator.handleClick(
-            targetName = target,
-            description = step.description,
-            isToggle = isToggle,
-            longPress = step.longPress
-        )
+        // Final fallback: wait adaptively for UI stabilization, then re-try Accessibility grounding once
+        waitForUiStabilization()
+        val retryRes = clickExecutor(target, step.description, isToggle, step.longPress)
         return StepExecutionResult(
             stepIndex = step.stepIndex,
             success = retryRes.success,

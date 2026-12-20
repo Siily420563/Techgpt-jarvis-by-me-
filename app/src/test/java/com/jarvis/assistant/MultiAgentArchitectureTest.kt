@@ -1,6 +1,7 @@
 package com.jarvis.assistant
 
 import com.jarvis.assistant.agents.core.AgentOrchestrator
+import com.jarvis.assistant.agents.core.BackgroundTaskLifecycle
 import com.jarvis.assistant.agents.core.CircuitBreakerState
 import com.jarvis.assistant.agents.core.PlannedStep
 import com.jarvis.assistant.agents.core.RiskTier
@@ -26,6 +27,8 @@ import com.jarvis.assistant.data.memory.SemanticMemoryIndex
 import com.jarvis.assistant.data.memory.SessionBridgeManager
 import com.jarvis.assistant.data.model.ChatTurn
 import com.jarvis.assistant.data.model.GeminiConstants
+import com.jarvis.assistant.util.AppLauncher
+import com.jarvis.assistant.vision.TaskActionResult
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -279,7 +282,7 @@ class MultiAgentArchitectureTest {
             ```json
             {
               "summary": "Check notifications and open chats",
-              "estimated_max_steps": 15,
+              "estimated_max_steps": 30,
               "requires_screen_vision": true,
               "steps": [
                 {"action": "OPEN_APP", "target": "WhatsApp", "description": "Open WhatsApp"},
@@ -289,7 +292,7 @@ class MultiAgentArchitectureTest {
             ```
         """.trimIndent()
         val parsed = TaskPlannerAgent.parsePlanJson("Share status", fencedJson)
-        assertEquals(CircuitBreakerState.MAX_HARD_STEP_LIMIT, parsed.estimatedMaxSteps)
+        assertEquals(CircuitBreakerState.ABSOLUTE_MAX_STEP_CEILING, parsed.estimatedMaxSteps)
         assertTrue(parsed.requiresScreenVision)
         assertEquals(2, parsed.steps.size)
         assertEquals(RiskTier.HIGH_RISK, parsed.steps[1].safetyTier)
@@ -585,5 +588,282 @@ class MultiAgentArchitectureTest {
         assertEquals(420, coord.x)
         assertEquals(680, coord.y)
         assertEquals("Confirm", coord.label)
+    }
+
+    @Test
+    fun hinglishNormalizerAppliedBeforeCommandAndOrchestratorRouting() = runBlocking {
+        val rawDevanagari = "टॉर्च चालू करो"
+        val normalized = HinglishNormalizer.normalizeForCommand(rawDevanagari)
+        assertTrue("Expected normalized torch command, got '$normalized'", normalized.contains("torch") && normalized.contains("chalu"))
+        val parsed = CommandParser.parse(normalized).command
+        assertTrue(parsed is JarvisCommand.Flash && parsed.enabled)
+
+        var seenNormalizedCmd = ""
+        val orchestrator = AgentOrchestrator(
+            commandFastPathExecutor = { cmd, normText ->
+                seenNormalizedCmd = normText
+                "Executed ${cmd::class.simpleName}"
+            }
+        )
+        val res = orchestrator.executeGoal(rawDevanagari)
+        assertTrue(res.success)
+        assertEquals(normalized, seenNormalizedCmd)
+        assertEquals("Original raw goal must stay preserved", rawDevanagari, res.goal)
+    }
+
+    @Test
+    fun adaptiveStepBudgetAndConsecutiveNoOpWatchdogWorkCorrectly() = runBlocking {
+        // Explicit complexity fields map to 4 / 10 / 18 and hard ceiling 25
+        val (simpleC, simpleB) = TaskPlannerAgent.resolveComplexityAndBudget("SIMPLE", null, 2)
+        assertEquals(CircuitBreakerState.TaskComplexity.SIMPLE, simpleC)
+        assertEquals(4, simpleB)
+
+        val (medC, medB) = TaskPlannerAgent.resolveComplexityAndBudget("MEDIUM", null, 6)
+        assertEquals(CircuitBreakerState.TaskComplexity.MEDIUM, medC)
+        assertEquals(10, medB)
+
+        val (compC, compB) = TaskPlannerAgent.resolveComplexityAndBudget("COMPLEX", null, 14)
+        assertEquals(CircuitBreakerState.TaskComplexity.COMPLEX, compC)
+        assertEquals(18, compB)
+
+        val (_, clampedB) = TaskPlannerAgent.resolveComplexityAndBudget("COMPLEX", 99, 2)
+        assertEquals(CircuitBreakerState.ABSOLUTE_MAX_STEP_CEILING, clampedB)
+        assertEquals(25, CircuitBreakerState.ABSOLUTE_MAX_STEP_CEILING)
+
+        // Fallback inference from step count when complexity field is omitted
+        val (inferredSimple, _) = TaskPlannerAgent.resolveComplexityAndBudget(null, null, 3)
+        val (inferredMed, _) = TaskPlannerAgent.resolveComplexityAndBudget(null, null, 8)
+        val (inferredComplex, _) = TaskPlannerAgent.resolveComplexityAndBudget(null, null, 15)
+        assertEquals(CircuitBreakerState.TaskComplexity.SIMPLE, inferredSimple)
+        assertEquals(CircuitBreakerState.TaskComplexity.MEDIUM, inferredMed)
+        assertEquals(CircuitBreakerState.TaskComplexity.COMPLEX, inferredComplex)
+
+        // 2-consecutive-no-op watchdog: 1st no-op gets 1 retry, 2nd consecutive no-op trips immediately
+        val breaker = CircuitBreakerState(requestedMaxSteps = 10, complexity = CircuitBreakerState.TaskComplexity.MEDIUM)
+        val s1 = PlannedStep(0, StepActionType.CLICK_UI, target = "BtnA")
+        assertEquals(1, CircuitBreakerState.MAX_RETRIES_PER_STEP)
+        assertTrue(breaker.beginAttempt(s1))
+        assertEquals(
+            CircuitBreakerState.BreakerDecision.ALLOW_RETRY,
+            breaker.recordStepFailureOrNoOp(s1, "No screen change", isNoOp = true)
+        )
+        assertEquals(1, breaker.consecutiveNoOpSteps)
+        assertTrue(breaker.beginAttempt(s1))
+        assertEquals(
+            CircuitBreakerState.BreakerDecision.TRIPPED,
+            breaker.recordStepFailureOrNoOp(s1, "Still unchanged", isNoOp = true)
+        )
+        assertEquals(CircuitBreakerState.Status.TRIPPED, breaker.status)
+        assertEquals(2, breaker.consecutiveNoOpSteps)
+        assertTrue(breaker.buildEscalationBrief().contains("cancel karoon"))
+    }
+
+    @Test
+    fun mainstreamDeepLinksAndTelegramAliasesWorkWithoutHardcodingCustomApps() {
+        assertEquals(listOf("telegram"), AppLauncher.resolveAliasCandidates("telegram"))
+        assertEquals(listOf("telegram"), AppLauncher.resolveAliasCandidates("tg"))
+        assertEquals(listOf("telegram"), AppLauncher.resolveAliasCandidates("tele"))
+
+        val tgUser = AppLauncher.resolveMainstreamDeepLink("https://t.me/rahul_dev")
+        assertNotNull(tgUser)
+        assertEquals("tg://resolve?domain=rahul_dev", tgUser!!.primaryUri)
+
+        val tgMsgNoHandle = AppLauncher.resolveMainstreamDeepLink(
+            targetOrQuery = "Telegram pe Rahul ko bol de",
+            message = "10 min mein aata hoon"
+        )
+        assertNotNull(tgMsgNoHandle)
+        assertTrue(tgMsgNoHandle!!.primaryUri.startsWith("tg://msg?text="))
+        assertTrue(tgMsgNoHandle.requiresContactSelection)
+
+        val igUser = AppLauncher.resolveMainstreamDeepLink("https://instagram.com/virat.kohli")
+        assertNotNull(igUser)
+        assertEquals("instagram://user?username=virat.kohli", igUser!!.primaryUri)
+
+        val igDm = AppLauncher.resolveMainstreamDeepLink("Instagram pe Rahul ko dm karo")
+        assertNotNull(igDm)
+        assertEquals("instagram://direct-inbox", igDm!!.primaryUri)
+        assertTrue(igDm.requiresContactSelection)
+
+        val wa = AppLauncher.resolveMainstreamDeepLink("https://wa.me/919999999999?text=hello")
+        assertNotNull(wa)
+        assertEquals("whatsapp", wa!!.appKey)
+
+        // Open-source/custom apps MUST NOT be hardcoded in AppLauncher or TaskPlannerAgent
+        assertNull(AppLauncher.resolveMainstreamDeepLink("open Echo Music and play song"))
+        assertNull(AppLauncher.resolveMainstreamDeepLink("open TubeHaus"))
+        assertNull(TaskPlannerAgent.tryBuildMainstreamDeepLinkPlan("play song on Echo Music"))
+        assertNull(TaskPlannerAgent.tryBuildMainstreamDeepLinkPlan("search video on TubeHaus"))
+
+        // Mainstream deep-link plan builds cleanly
+        val tgPlan = TaskPlannerAgent.tryBuildMainstreamDeepLinkPlan("open https://t.me/jarvis_channel")
+        assertNotNull(tgPlan)
+        assertEquals(StepActionType.OPEN_URL, tgPlan!!.steps.first().actionType)
+        assertEquals("tg://resolve?domain=jarvis_channel", tgPlan.steps.first().target)
+    }
+
+    @Test
+    fun uiControllerAdaptiveStabilizationExitsEarlyAndWaitsBeforeClickRetry() = runBlocking {
+        val timeline = mutableListOf<String>()
+        var inspectCalls = 0
+        val delaysRecorded = mutableListOf<Long>()
+
+        // 1. Exits early as soon as content loads and spinner clears
+        val fastAgent = UiControllerAgent(
+            openAppExecutor = { true to "Opened TestApp" },
+            openUrlExecutor = { it },
+            searchWebExecutor = { it },
+            toggleScreenVisionExecutor = { true },
+            systemToolFallback = { StepExecutionResult(it.stepIndex, false, "unused") },
+            inspectScreenProvider = { _ ->
+                inspectCalls++
+                if (inspectCalls == 1) "App: com.test\nVisible Elements:\nLoading..."
+                else "App: com.test\nVisible Elements:\n[#1] Home Feed"
+            },
+            isLoadingProvider = { inspectCalls == 1 },
+            delayProvider = { ms -> delaysRecorded.add(ms) }
+        )
+
+        val summary = fastAgent.waitForUiStabilization(maxWaitMs = 3800L, pollIntervalMs = 350L)
+        assertTrue(summary.contains("Home Feed"))
+        assertEquals("Should exit early after single poll delay", listOf(350L), delaysRecorded)
+        assertEquals(2, inspectCalls)
+
+        // 2. Retry path in executeClickStep waits for stabilization BEFORE retrying click
+        var clickInspectCalls = 0
+        val retryAgent = UiControllerAgent(
+            openAppExecutor = { true to "Opened" },
+            openUrlExecutor = { it },
+            searchWebExecutor = { it },
+            toggleScreenVisionExecutor = { true },
+            systemToolFallback = { StepExecutionResult(it.stepIndex, false, "unused") },
+            inspectScreenProvider = { _ ->
+                clickInspectCalls++
+                timeline.add("inspect_$clickInspectCalls")
+                if (clickInspectCalls == 1) "App: com.test\nVisible Elements:\nPlease wait..."
+                else "App: com.test\nVisible Elements:\n[#5] Submit"
+            },
+            isLoadingProvider = { clickInspectCalls == 1 },
+            delayProvider = { ms -> timeline.add("delay_$ms") },
+            clickExecutor = { target, _, _, _ ->
+                timeline.add("click_$target")
+                TaskActionResult(success = true, message = "Clicked $target")
+            },
+            snapshotJpegProvider = { null }
+        )
+
+        val retryRes = retryAgent.executeStep(
+            PlannedStep(0, StepActionType.CLICK_UI, target = "Submit"),
+            attemptNumber = 2
+        )
+        assertTrue(retryRes.success)
+        assertTrue(retryRes.recoveryUsed)
+        assertEquals(listOf("inspect_1", "delay_350", "inspect_2", "click_Submit"), timeline)
+    }
+
+    @Test
+    fun concurrentBackgroundTaskSupportsStatusCheckSingleTaskGuardAndCleanCancel() = runBlocking {
+        val stepStarted = CompletableDeferred<Unit>()
+        val allowFinish = CompletableDeferred<Unit>()
+        val backgroundUpdate = CompletableDeferred<String>()
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val orchestrator = AgentOrchestrator(
+            taskContextStack = TaskContextStack(),
+            plannerDelegate = AgentOrchestrator.PlannerDelegate { goal, _, _ ->
+                TaskPlan(
+                    goal = goal,
+                    summary = goal,
+                    estimatedMaxSteps = 4,
+                    complexity = CircuitBreakerState.TaskComplexity.SIMPLE,
+                    steps = listOf(
+                        PlannedStep(0, StepActionType.CLICK_UI, target = "StepOne", description = "Open chat"),
+                        PlannedStep(1, StepActionType.COMPLETE, description = "Done")
+                    )
+                )
+            },
+            uiStepDelegate = AgentOrchestrator.UiStepDelegate { step, _ ->
+                if (step.stepIndex == 0) {
+                    stepStarted.complete(Unit)
+                    allowFinish.await()
+                }
+                StepExecutionResult(step.stepIndex, success = true, message = "Completed ${step.target}")
+            },
+            backgroundTaskScope = scope,
+            backgroundTaskUpdateListener = { res ->
+                backgroundUpdate.complete(res.spokenBrief)
+            }
+        )
+
+        // Intent helpers recognize Hinglish status and cancel phrases
+        assertTrue(AgentOrchestrator.isStatusQueryIntent("kaam kahan tak pahuncha?"))
+        assertTrue(AgentOrchestrator.isStatusQueryIntent("hua kya"))
+        assertTrue(AgentOrchestrator.isCancelTaskIntent("ruk ja"))
+        assertTrue(AgentOrchestrator.isCancelTaskIntent("band kar"))
+        assertTrue(AgentOrchestrator.isCancelTaskIntent("cancel"))
+        assertFalse(AgentOrchestrator.isCancelTaskIntent("yaar aaj mausam mast hai"))
+
+        // 1. Returns immediately with STARTED status
+        val startResp = orchestrator.routeToolCall(
+            ToolExecutionRequest(
+                callId = "bg1",
+                toolName = "execute_autonomous_task",
+                args = mapOf("goal" to "check telegram messages")
+            )
+        )
+        assertTrue(startResp.success)
+        assertEquals("STARTED", startResp.payload["status"])
+        stepStarted.await()
+        assertTrue(orchestrator.isTaskRunning())
+
+        // 2. Second concurrent task is blocked with BUSY status (1 active task at a time)
+        val busyResp = orchestrator.routeToolCall(
+            ToolExecutionRequest(
+                callId = "bg2",
+                toolName = "execute_autonomous_task",
+                args = mapOf("goal" to "another task")
+            )
+        )
+        assertFalse(busyResp.success)
+        assertEquals("BUSY", busyResp.payload["status"])
+
+        // 3. Status query responds instantly without blocking or cancelling
+        val statusResp = orchestrator.routeToolCall(
+            ToolExecutionRequest(callId = "st1", toolName = "get_task_status")
+        )
+        assertTrue(statusResp.success)
+        assertEquals(BackgroundTaskLifecycle.RUNNING.name, statusResp.payload["status"])
+        assertTrue(statusResp.message.contains("1/2"))
+
+        // 4. Allowing task to finish emits background update brief cleanly
+        allowFinish.complete(Unit)
+        val finalBrief = backgroundUpdate.await()
+        assertTrue(finalBrief.isNotBlank())
+        assertEquals(BackgroundTaskLifecycle.COMPLETED, orchestrator.activeTaskStatus.value.status)
+
+        // 5. Start another long task and cleanly cancel it via cancelActiveTask
+        val secondStarted = CompletableDeferred<Unit>()
+        val cancelOrchestrator = AgentOrchestrator(
+            taskContextStack = TaskContextStack(),
+            plannerDelegate = AgentOrchestrator.PlannerDelegate { goal, _, _ ->
+                TaskPlan(
+                    goal = goal,
+                    estimatedMaxSteps = 4,
+                    complexity = CircuitBreakerState.TaskComplexity.SIMPLE,
+                    steps = listOf(PlannedStep(0, StepActionType.WAIT_LOADING, target = "Screen"))
+                )
+            },
+            uiStepDelegate = AgentOrchestrator.UiStepDelegate { step, _ ->
+                secondStarted.complete(Unit)
+                delay(10_000L)
+                StepExecutionResult(step.stepIndex, true, "done")
+            },
+            backgroundTaskScope = scope
+        )
+        val start2 = cancelOrchestrator.startBackgroundGoal("wait on loading screen")
+        assertTrue(start2.success)
+        secondStarted.await()
+        assertTrue(cancelOrchestrator.cancelActiveTask("User said ruk ja"))
+        assertEquals(BackgroundTaskLifecycle.CANCELLED, cancelOrchestrator.activeTaskStatus.value.status)
     }
 }

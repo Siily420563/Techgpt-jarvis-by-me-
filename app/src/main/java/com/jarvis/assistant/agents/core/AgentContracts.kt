@@ -70,6 +70,7 @@ data class TaskPlan(
     val goal: String,
     val summary: String = "",
     val estimatedMaxSteps: Int = CircuitBreakerState.DEFAULT_MAX_STEPS,
+    val complexity: CircuitBreakerState.TaskComplexity = CircuitBreakerState.TaskComplexity.MEDIUM,
     val requiresScreenVision: Boolean = false,
     val usedTaughtSkill: String? = null,
     val steps: List<PlannedStep> = emptyList()
@@ -99,6 +100,30 @@ enum class TaskOutcomeStatus {
     AWAITING_CONFIRMATION,
     AWAITING_DISAMBIGUATION,
     CANCELLED
+}
+
+enum class BackgroundTaskLifecycle {
+    IDLE,
+    RUNNING,
+    PAUSED,
+    TRIPPED,
+    AWAITING_CONFIRMATION,
+    AWAITING_DISAMBIGUATION,
+    COMPLETED,
+    FAILED,
+    CANCELLED
+}
+
+data class ActiveTaskStatus(
+    val id: String = "",
+    val goal: String = "",
+    val currentStep: Int = 0,
+    val totalSteps: Int = 0,
+    val status: BackgroundTaskLifecycle = BackgroundTaskLifecycle.IDLE,
+    val lastUpdate: String = "",
+    val updatedAtMs: Long = 0L
+) {
+    val isActive: Boolean get() = status == BackgroundTaskLifecycle.RUNNING
 }
 
 data class OrchestratorTaskResult(

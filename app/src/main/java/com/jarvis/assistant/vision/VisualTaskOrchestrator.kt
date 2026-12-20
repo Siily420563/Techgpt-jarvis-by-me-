@@ -643,6 +643,19 @@ class VisualTaskOrchestrator(
         return@withContext summary
     }
 
+    /**
+     * Checks whether an active loading spinner or progress bar is currently visible
+     * on the active Accessibility window. Safe to call when Accessibility is inactive.
+     */
+    fun isCurrentlyLoading(): Boolean {
+        return try {
+            val service = JarvisAccessibilityService.instance ?: return false
+            groundingEngine.hasActiveLoadingIndicator(service.getActiveRootNode())
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     suspend fun handleGesture(
         action: String,
         x: Int,

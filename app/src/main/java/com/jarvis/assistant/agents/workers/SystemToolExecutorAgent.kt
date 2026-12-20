@@ -123,14 +123,58 @@ class SystemToolExecutorAgent(
                 args = mapOf("contact_name" to step.target.ifBlank { step.value }),
                 userUtterance = step.description
             )
-            StepActionType.MESSAGE -> ToolExecutionRequest(
+            StepActionType.MESSAGE -> {
+                val combinedHint = "${step.target} ${step.description}".lowercase(Locale.ROOT)
+                val isTelegramOrInsta = combinedHint.contains("telegram") ||
+                    Regex("""\b(tg|tele)\b""").containsMatchIn(combinedHint) ||
+                    combinedHint.contains("instagram") ||
+                    combinedHint.contains("insta")
+                if (isTelegramOrInsta) {
+                    val appHint = if (combinedHint.contains("instagram") || combinedHint.contains("insta")) "instagram" else "telegram"
+                    val deepLink = AppLauncher.resolveMainstreamDeepLink(
+                        targetOrQuery = "${step.target} ${step.description}".trim(),
+                        message = step.value,
+                        preferAppHint = appHint
+                    )
+                    if (deepLink != null) {
+                        val launched = AppLauncher.openDeepLink(
+                            context = context,
+                            uri = deepLink.primaryUri,
+                            fallbackPackage = deepLink.fallbackPackage,
+                            fallbackWebUrl = deepLink.fallbackWebUrl
+                        )
+                        val msg = if (launched) {
+                            if (deepLink.requiresContactSelection) {
+                                "${deepLink.description}. Please select the matching chat to send."
+                            } else {
+                                "Opened ${deepLink.description}."
+                            }
+                        } else {
+                            "Could not open ${deepLink.appKey} deep link."
+                        }
+                        return StepExecutionResult(
+                            stepIndex = step.stepIndex,
+                            success = launched,
+                            message = msg,
+                            requiresDisambiguation = launched && deepLink.requiresContactSelection
+                        )
+                    }
+                }
+                ToolExecutionRequest(
+                    callId = "step_${step.stepIndex}",
+                    toolName = "send_whatsapp_message",
+                    args = mapOf(
+                        "recipient_name" to step.target,
+                        "message" to step.value,
+                        "confirmed" to false
+                    ),
+                    userUtterance = step.description
+                )
+            }
+            StepActionType.OPEN_URL -> ToolExecutionRequest(
                 callId = "step_${step.stepIndex}",
-                toolName = "send_whatsapp_message",
-                args = mapOf(
-                    "recipient_name" to step.target,
-                    "message" to step.value,
-                    "confirmed" to false
-                ),
+                toolName = "open_website",
+                args = mapOf("query" to step.target.ifBlank { step.value }),
                 userUtterance = step.description
             )
             else -> ToolExecutionRequest(
@@ -182,6 +226,27 @@ class SystemToolExecutorAgent(
                 } else {
                     val appName = optStr(args, "app_name")
                     val appNumber = optInt(args, "app_number")
+                    val directDeepLink = if (
+                        appName.contains("://") ||
+                        appName.contains("t.me/", ignoreCase = true) ||
+                        appName.contains("instagram.com/", ignoreCase = true) ||
+                        appName.contains("wa.me/", ignoreCase = true)
+                    ) {
+                        AppLauncher.resolveMainstreamDeepLink(appName)
+                    } else null
+                    if (directDeepLink != null) {
+                        val launched = AppLauncher.openDeepLink(
+                            context = context,
+                            uri = directDeepLink.primaryUri,
+                            fallbackPackage = directDeepLink.fallbackPackage,
+                            fallbackWebUrl = directDeepLink.fallbackWebUrl
+                        )
+                        return ToolExecutionResponse(
+                            success = launched,
+                            message = if (launched) "${directDeepLink.description}." else "Failed to open ${directDeepLink.appKey} link.",
+                            payload = mapOf("channel" to directDeepLink.appKey)
+                        )
+                    }
                     when (val openRes = AppLauncher.openAppResult(context, appName, appNumber)) {
                         is AppLauncher.OpenAppResult.Success -> {
                             app.taskContextStack.recordTaskStep(
@@ -235,11 +300,41 @@ class SystemToolExecutorAgent(
                 }
                 val query = optStr(args, "query")
                 if (query.isNotEmpty()) {
+                    val queryDeepLink = AppLauncher.resolveMainstreamDeepLink(query)
+                    if (queryDeepLink != null && targetUrls.isEmpty()) {
+                        val launched = AppLauncher.openDeepLink(
+                            context = context,
+                            uri = queryDeepLink.primaryUri,
+                            fallbackPackage = queryDeepLink.fallbackPackage,
+                            fallbackWebUrl = queryDeepLink.fallbackWebUrl
+                        )
+                        return ToolExecutionResponse(
+                            success = launched,
+                            message = if (launched) "${queryDeepLink.description}." else "Could not open ${queryDeepLink.appKey} link.",
+                            payload = mapOf("channel" to queryDeepLink.appKey)
+                        )
+                    }
                     for (u in app.phoneControlManager.extractUrlsFromText(query)) {
                         if (!targetUrls.contains(u)) targetUrls.add(u)
                     }
                     if (targetUrls.isEmpty()) {
                         app.phoneControlManager.parseTargetUrl(query)?.let { targetUrls.add(it) }
+                    }
+                }
+                if (targetUrls.size == 1) {
+                    val singleDeepLink = AppLauncher.resolveMainstreamDeepLink(targetUrls.first())
+                    if (singleDeepLink != null && AppLauncher.openDeepLink(
+                            context = context,
+                            uri = singleDeepLink.primaryUri,
+                            fallbackPackage = singleDeepLink.fallbackPackage,
+                            fallbackWebUrl = singleDeepLink.fallbackWebUrl
+                        )
+                    ) {
+                        return ToolExecutionResponse(
+                            success = true,
+                            message = "${singleDeepLink.description}.",
+                            payload = mapOf("channel" to singleDeepLink.appKey)
+                        )
                     }
                 }
                 if (targetUrls.isEmpty() && query.isNotBlank()) {
