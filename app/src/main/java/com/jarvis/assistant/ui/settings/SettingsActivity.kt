@@ -145,6 +145,7 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         webView.addJavascriptInterface(SettingsWebBridge(), "JarvisSettingsBridge")
+        JarvisApp.ensureWebViewCacheDirs(this)
         webView.loadUrl("https://appassets.androidplatform.net/assets/settings/settings.html")
     }
 

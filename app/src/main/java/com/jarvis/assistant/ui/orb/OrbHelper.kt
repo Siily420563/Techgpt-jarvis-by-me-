@@ -168,6 +168,7 @@ class OrbHelper(
             }
         }
 
+        com.jarvis.assistant.JarvisApp.ensureWebViewCacheDirs(webView.context)
         webView.loadUrl("https://appassets.androidplatform.net/assets/hud/index.html")
     }
 

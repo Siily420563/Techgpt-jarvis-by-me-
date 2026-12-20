@@ -86,6 +86,7 @@ class JarvisApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        ensureWebViewCacheDirs(this)
         com.jarvis.assistant.util.IndianCalendarHelper.applyIndianDefaultsToProcess()
         try {
             SecurityManager.verify(this)
@@ -193,6 +194,47 @@ class JarvisApp : Application() {
     companion object {
         lateinit var instance: JarvisApp
             private set
+
+        private const val TAG = "JarvisApp"
+
+        private val WEBVIEW_CACHE_SUBDIRS = arrayOf(
+            "WebView",
+            "WebView/Default",
+            "WebView/Default/HTTP Cache",
+            "WebView/Default/HTTP Cache/Code Cache",
+            "WebView/Default/HTTP Cache/Code Cache/js",
+            "WebView/Default/HTTP Cache/Code Cache/wasm"
+        )
+
+        /**
+         * Ensures Chromium's Simple Cache directories exist and are readable/writable
+         * before WebView initializes, preventing `simple_backend_impl.cc` errors when
+         * directories are missing, stale, or inaccessible after install/update.
+         */
+        fun ensureWebViewCacheDirs(context: android.content.Context) {
+            try {
+                val baseCacheDir = context.cacheDir ?: return
+                if (!baseCacheDir.exists()) {
+                    baseCacheDir.mkdirs()
+                }
+                for (relativePath in WEBVIEW_CACHE_SUBDIRS) {
+                    val dir = java.io.File(baseCacheDir, relativePath)
+                    if (dir.exists() && (!dir.isDirectory || !dir.canRead() || !dir.canWrite() || !dir.canExecute() || dir.list() == null)) {
+                        dir.deleteRecursively()
+                    }
+                    if (!dir.exists()) {
+                        dir.mkdirs()
+                    }
+                    if (dir.isDirectory) {
+                        dir.setReadable(true, true)
+                        dir.setWritable(true, true)
+                        dir.setExecutable(true, true)
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "Unable to prepare WebView cache dirs: ${e.message}")
+            }
+        }
     }
 }
 
